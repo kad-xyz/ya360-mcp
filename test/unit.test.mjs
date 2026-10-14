@@ -9,10 +9,12 @@ import { parseDuration, durationHours } from '../src/tracker-worklog.mjs';
 import { parsePermissions, GROUPS, TOOL_GROUPS, PRESETS } from '../src/permissions.mjs';
 
 test('права: заготовки, группы, маски и исключения', () => {
-  assert.deepEqual([...parsePermissions('read')], ['tracker.read', 'mail.read', 'calendar.read']);
+  assert.deepEqual([...parsePermissions('read')], ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read']);
   const assist = parsePermissions('assist');
   assert.ok(assist.has('mail.draft') && assist.has('tracker.comment'));
   assert.ok(!assist.has('mail.send') && !assist.has('calendar.write'));
+  assert.ok(assist.has('wiki.read') && !assist.has('wiki.write') && !assist.has('wiki.delete'));
+  assert.ok(!parsePermissions('full,-wiki.delete').has('wiki.delete'));
   const custom = parsePermissions('full,-mail.send');
   assert.equal(custom.size, Object.keys(GROUPS).length - 1);
   assert.ok(!custom.has('mail.send'));

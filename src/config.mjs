@@ -202,6 +202,14 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
   };
   tracker.authorization = async () => `OAuth ${tracker.auth === 'oauth' ? await oauthToken() : tracker.token}`;
 
+  // Вики ходит с входом и организацией Трекера
+  const wiki = {
+    enabled: svc('wiki').enabled !== false,
+    auth: tracker.auth,
+    api: get('YANDEX_WIKI_API') || 'https://api.wiki.yandex.net/v1',
+    ui: get('YANDEX_WIKI_UI') || 'https://wiki.yandex.ru',
+  };
+
   const mail = {
     enabled: svc('mail').enabled !== false,
     auth: svc('mail').auth || (oauth.staticToken && !secret('mail.password') ? 'oauth' : 'app-password'),
@@ -240,6 +248,7 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
     tracker,
     mail,
     calendar,
+    wiki,
     oauth,
     oauthToken,
     store,
@@ -247,15 +256,20 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
 
   const needOauth = (what) => (oauthReady() ? [] : [`вход через Яндекс для ${what} (ya360-mcp login)`]);
 
+  /** Вход и организация Трекера — они же нужны Вики. */
+  const trackerAccess = () => {
+    const out = [];
+    if (tracker.auth === 'oauth') out.push(...needOauth('Трекера'));
+    else if (!tracker.token) out.push('токен Трекера (YANDEX_TRACKER_TOKEN или ya360-mcp setup)');
+    if (!tracker.orgId && !tracker.cloudOrgId) out.push('ID организации: YANDEX_TRACKER_ORG_ID (Яндекс 360) или YANDEX_TRACKER_CLOUD_ORG_ID (Yandex Cloud)');
+    return out;
+  };
+
   /** Чего не хватает сервису; пустой массив — сервис готов. */
   config.missing = (service) => {
     const out = [];
-    if (service === 'tracker') {
-      if (!tracker.enabled) return ['выключен в настройках'];
-      if (tracker.auth === 'oauth') out.push(...needOauth('Трекера'));
-      else if (!tracker.token) out.push('токен Трекера (YANDEX_TRACKER_TOKEN или ya360-mcp setup)');
-      if (!tracker.orgId && !tracker.cloudOrgId) out.push('ID организации: YANDEX_TRACKER_ORG_ID (Яндекс 360) или YANDEX_TRACKER_CLOUD_ORG_ID (Yandex Cloud)');
-    }
+    if (service === 'tracker') return tracker.enabled ? trackerAccess() : ['выключен в настройках'];
+    if (service === 'wiki') return wiki.enabled ? trackerAccess() : ['выключен в настройках'];
     for (const [name, c, label] of [['mail', mail, 'Почты'], ['calendar', calendar, 'Календаря']]) {
       if (service !== name) continue;
       if (!c.enabled) return ['выключен в настройках'];
@@ -304,6 +318,7 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
       }),
       mail: svcStatus('mail', { login: mail.user || null, auth: mail.auth, credentialFrom: mail.auth === 'oauth' ? null : secretSource('mail.password') }),
       calendar: svcStatus('calendar', { login: calendar.user || null, auth: calendar.auth, credentialFrom: calendar.auth === 'oauth' ? null : secretSource('calendar.password') }),
+      wiki: svcStatus('wiki', { auth: wiki.auth }),
       oauth: {
         app: !oauth.clientId ? null : oauth.clientId === SHARED_CLIENT_ID ? 'общее приложение ya360-mcp' : 'своё приложение',
         loggedIn: oauthReady(),

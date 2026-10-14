@@ -16,6 +16,9 @@ export const GROUPS = {
   'mail.send': 'Почта: отправка писем',
   'calendar.read': 'Календарь: календари и события',
   'calendar.write': 'Календарь: создание, правка и удаление событий',
+  'wiki.read': 'Вики: чтение и поиск страниц',
+  'wiki.write': 'Вики: создание, дописывание и правка страниц',
+  'wiki.delete': 'Вики: удаление и восстановление страниц',
 };
 
 const T = (group, names) => Object.fromEntries(names.map((n) => [n, group]));
@@ -42,9 +45,12 @@ export const TOOL_GROUPS = {
   ...T('mail.send', ['mail_send']),
   ...T('calendar.read', ['calendar_list_calendars', 'calendar_list_events']),
   ...T('calendar.write', ['calendar_create_event', 'calendar_update_event', 'calendar_delete_event']),
+  ...T('wiki.read', ['wiki_get_page', 'wiki_list_pages', 'wiki_search']),
+  ...T('wiki.write', ['wiki_create_page', 'wiki_append_to_page', 'wiki_update_page']),
+  ...T('wiki.delete', ['wiki_delete_page', 'wiki_restore_page']),
 };
 
-const READ = ['tracker.read', 'mail.read', 'calendar.read'];
+const READ = ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read'];
 export const PRESETS = {
   read: { title: 'только чтение', groups: READ },
   assist: {
