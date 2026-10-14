@@ -2,7 +2,7 @@
   "name": "ya360-mcp",
   "version": "0.2.2",
   "private": true,
-  "description": "Неофициальный MCP-сервер для Яндекс Трекера, Почты и Календаря (Яндекс 360) — для Claude Code, Claude Desktop и других клиентов MCP",
+  "description": "Неофициальный MCP-сервер для Яндекс Трекера, Почты, Календаря и Вики (Яндекс 360) — для Claude Code, Claude Desktop и других клиентов MCP",
   "keywords": [
     "mcp",
     "model-context-protocol",
@@ -11,7 +11,8 @@
     "yandex-360",
     "yandex-tracker",
     "imap",
-    "caldav"
+    "caldav",
+    "yandex-wiki"
   ],
   "homepage": "https://github.com/cyxar4uk/ya360-mcp#readme",
   "bugs": {

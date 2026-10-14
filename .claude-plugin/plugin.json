@@ -1,7 +1,7 @@
 {
   "name": "ya360",
   "version": "0.2.2",
-  "description": "Unofficial Yandex 360 plugin: Tracker issues, sprints and time tracking, Mail search and drafts, Calendar events, plus ready-made workflows (standup, meeting follow-up, weekly report). Runs locally; read-only by default.",
+  "description": "Unofficial Yandex 360 plugin: Tracker issues, sprints and time tracking, Mail search and drafts, Calendar events, Wiki pages, plus ready-made workflows (standup, meeting follow-up, weekly report). Runs locally; read-only by default.",
   "author": {
     "name": "Ilia Mel",
     "url": "https://github.com/cyxar4uk"
@@ -17,7 +17,8 @@
     "calendar",
     "caldav",
     "imap",
-    "mcp"
+    "mcp",
+    "wiki"
   ],
   "mcpServers": {
     "ya360": {

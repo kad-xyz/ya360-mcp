@@ -8,7 +8,7 @@
 ## Что делает сервер с вашими данными
 
 - Работает **на вашем компьютере**. Данные идут напрямую между вашим компьютером и серверами Яндекса
-  (`api.tracker.yandex.net`, `imap.yandex.ru`, `smtp.yandex.ru`, `caldav.yandex.ru`, `oauth.yandex.ru`).
+  (`api.tracker.yandex.net`, `api.wiki.yandex.net`, `imap.yandex.ru`, `smtp.yandex.ru`, `caldav.yandex.ru`, `oauth.yandex.ru`).
   Промежуточных серверов проекта нет, ничего никуда не отправляется и не собирается.
 - **Токены и пароли** хранятся в защищённом хранилище: Claude Code / Claude Desktop (поля плагина и расширения)
   или хранилище ОС (Windows DPAPI, Связка ключей macOS, Secret Service в Linux). В `config.json` секретов нет.

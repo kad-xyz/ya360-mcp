@@ -6,8 +6,8 @@
 
 **English** · [Русский](README.ru.md)
 
-An unofficial MCP server and Claude plugin that lets Claude work with **Yandex Tracker**, **Yandex Mail** and
-**Yandex Calendar** (Yandex 360) on your behalf. Not affiliated with or endorsed by Yandex LLC.
+An unofficial MCP server and Claude plugin that lets Claude work with **Yandex Tracker**, **Yandex Mail**,
+**Yandex Calendar** and **Yandex Wiki** (Yandex 360) on your behalf. Not affiliated with or endorsed by Yandex LLC.
 
 **Documentation — [wiki](https://github.com/cyxar4uk/ya360-mcp/wiki)** (in Russian): installation, sign-in, workflows with examples, FAQ.
 
@@ -27,6 +27,7 @@ An unofficial MCP server and Claude plugin that lets Claude work with **Yandex T
 | Tracker: sprints | boards, sprints, sprint issues with a summary by status and assignee | move an issue to a sprint |
 | Mail | folders, search (Cyrillic and exact sender address), read without marking as read, text of attachments with fragment search | draft, send, flags, move between folders |
 | Calendar | calendars, events with recurrence expansion and video-meeting link | create, edit, delete events |
+| Wiki | page by link or address (Markdown text), child pages, full-text search | create a page, append to the top or bottom, rewrite (guarded against overwriting others' edits), delete and restore |
 
 45 tools in total — see the [tool reference](https://github.com/cyxar4uk/ya360-mcp/wiki/Инструменты).
 
@@ -136,7 +137,7 @@ The token is valid for one year: Yandex doesn't refresh it without a client secr
 
 You can combine groups: `tracker.read`, `tracker.comment`, `tracker.edit`, `tracker.files`, `tracker.worklog`,
 `mail.read`, `mail.draft`, `mail.organize` (moving between folders), `mail.delete` (moving to Trash and Spam), `mail.send`,
-`calendar.read`, `calendar.write`. Kill switch: the `YANDEX_MCP_READONLY=1` environment variable leaves read-only access
+`calendar.read`, `calendar.write`, `wiki.read`, `wiki.write`, `wiki.delete` (delete and restore pages). Kill switch: the `YANDEX_MCP_READONLY=1` environment variable leaves read-only access
 regardless of settings. Examples: `read,tracker.comment`, `full,-mail.send`, `read,tracker.*`. Change them in the
 "Permissions" field of the plugin/extension or with `ya360-mcp permissions assist`.
 Disabled tools are not visible to Claude at all; `yandex_status` shows which ones are hidden.
@@ -152,6 +153,9 @@ Where the server takes its values from, by precedence:
 Secret storage: Windows — DPAPI (encrypted for your user account), macOS — Keychain, Linux — Secret Service via
 `secret-tool` (`libsecret-tools` package). Without it, on Linux, provide secrets via environment variables.
 
+Wiki uses the Tracker sign-in and organization — nothing extra to set up. Turn it off with `"wiki": { "enabled": false }`
+in `config.json`; other API or UI addresses — `YANDEX_WIKI_API`, `YANDEX_WIKI_UI`.
+
 ## Security
 
 - Claude is instructed to show what will be sent and wait for your consent before sending email, inviting attendees,
@@ -166,7 +170,7 @@ Report vulnerabilities privately: Security → Report a vulnerability ([SECURITY
 
 ## What the plugin runs, sends and stores
 
-- **Network — only Yandex:** `oauth.yandex.ru` and `login.yandex.ru` (sign-in), `api.tracker.yandex.net` (Tracker),
+- **Network — only Yandex:** `oauth.yandex.ru` and `login.yandex.ru` (sign-in), `api.tracker.yandex.net` (Tracker), `api.wiki.yandex.net` (Wiki),
   `imap.yandex.ru:993` and `smtp.yandex.ru:465` (Mail), `caldav.yandex.ru` (Calendar). No telemetry, no servers of
   the developer. Details — [PRIVACY.md](PRIVACY.md).
 - **Sign-in:** opens the Yandex sign-in page in your browser and, until you finish, listens on `127.0.0.1:51734`

@@ -32,6 +32,7 @@ Directly from your computer to Yandex, over TLS:
 | `oauth.yandex.ru` | sign-in with Yandex ID and token exchange |
 | `login.yandex.ru` | your login name and address after sign-in |
 | `api.tracker.yandex.net` | Tracker API |
+| `api.wiki.yandex.net` | Wiki API |
 | `imap.yandex.ru:993`, `smtp.yandex.ru:465` | reading and sending mail |
 | `caldav.yandex.ru` | Calendar (CalDAV) |
 

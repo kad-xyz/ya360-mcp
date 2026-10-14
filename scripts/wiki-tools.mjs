@@ -34,6 +34,7 @@ const SECTIONS = [
   ['Трекер', (n) => n.startsWith('tracker_')],
   ['Почта', (n) => n.startsWith('mail_')],
   ['Календарь', (n) => n.startsWith('calendar_')],
+  ['Вики', (n) => n.startsWith('wiki_')],
   ['Служебные', (n) => n.startsWith('yandex_')],
 ];
 const kind = (t) => (t.annotations?.readOnlyHint ? 'чтение' : t.annotations?.destructiveHint ? (t.name.includes('_delete_') ? 'удаление' : 'изменение') : 'запись');

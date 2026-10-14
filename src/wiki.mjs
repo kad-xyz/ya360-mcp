@@ -158,7 +158,7 @@ export function registerWiki(server, config, { fetch: send } = {}) {
     const results = (d.results ?? [])
       .map((x) => ({ ...x, slug: String(x.slug).replace(/^\/+|\/+$/g, '') }))
       .filter((x) => !root || x.slug === root || x.slug.startsWith(`${root}/`))
-      .map((x) => ({ title: x.title, slug: x.slug, url: url(x.slug), snippet: truncate(x.content, 300).text, modified_at: x.modified_at }));
+      .map((x) => ({ title: x.title, slug: x.slug, url: url(x.slug), snippet: truncate(String(x.content ?? '').replace(/\s+/g, ' ').trim(), 300).text, modified_at: x.modified_at }));
     return { results, next_cursor: d.next_cursor ?? null };
   });
 
