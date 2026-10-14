@@ -136,3 +136,13 @@ test('вики: при 429 — одна повторная попытка пос
   const busy = wikiClient({ api: 'https://api.wiki.yandex.net/v1', authorization: async () => 'OAuth t', orgHeaders: {}, fetch: async () => new Response('', { status: 429 }), sleep: async () => {} });
   await assert.rejects(busy('GET', '/pages/1'), /429.*слишком много запросов/);
 });
+
+test('вики: текст страниц-таблиц не переписывается', async () => {
+  const h = harness({ 'GET /v1/pages': { ...PAGE, page_type: 'grid', content: null }, 'POST /v1/pages/7': PAGE });
+  const a = await h.call('wiki_append_to_page', { page: 'homepage/doc', content: 'x', location: 'bottom', silent: false });
+  assert.match(a.error, /grid/);
+  const u = await h.call('wiki_update_page', { page: 'homepage/doc', content: 'x', expected_modified_at: PAGE.attributes.modified_at, silent: false });
+  assert.match(u.error, /grid/);
+  assert.ok(!h.calls.some((c) => c.key === 'POST /v1/pages/7'));
+  assert.equal((await h.call('wiki_update_page', { page: 'homepage/doc', title: 'Новый', silent: false })).id, 7, 'заголовок таблицы менять можно');
+});

@@ -107,6 +107,10 @@ export function registerWiki(server, config, { fetch: send } = {}) {
   const slugOf = async (r) => r.slug ?? (await getPage(r, '')).slug;
   const short = (p) => ({ id: p.id, slug: p.slug, title: p.title, url: url(p.slug), modified_at: p.attributes?.modified_at });
   const silentQ = (silent) => `is_silent=${!!silent}`;
+  // текст в Markdown есть только у обычных страниц; у таблиц (grid) запись текста испортила бы страницу
+  const textPage = (p) => {
+    if (!['page', 'wysiwyg'].includes(p.page_type)) throw new Error(`у страницы типа ${p.page_type} текст через API не меняется`);
+  };
 
   const page = z.string().describe('Страница: ссылка https://wiki.yandex.ru/…, адрес (homepage/раздел/страница) или числовой id');
   const silent = z.boolean().default(false).describe('Не уведомлять подписчиков страницы');
@@ -207,6 +211,7 @@ export function registerWiki(server, config, { fetch: send } = {}) {
     // append-content в API срезает пустые строки по краям, и новый абзац слипается с соседним —
     // поэтому дописываем сами: читаем, ставим пустую строку между частями и пишем без слияния правок
     const cur = await getPage(ref(p), 'content,attributes');
+    textPage(cur);
     const old = cur.content ?? '';
     const add = content.trim();
     const merged = !old.trim() ? add : location === 'top' ? `${add}\n\n${old.replace(/^\s+/, '')}` : `${old.replace(/\s+$/, '')}\n\n${add}`;
@@ -233,6 +238,7 @@ export function registerWiki(server, config, { fetch: send } = {}) {
       throw new Error('для замены текста нужен expected_modified_at — сначала прочитай страницу (wiki_get_page)');
     }
     const cur = await getPage(ref(p));
+    if (content !== undefined) textPage(cur);
     const actual = cur.attributes?.modified_at;
     if (content !== undefined && Date.parse(actual) !== Date.parse(expected_modified_at)) {
       throw new Error(`страница изменена после чтения (сейчас modified_at=${actual}) — перечитай её и внеси правку заново`);
