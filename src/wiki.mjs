@@ -42,22 +42,38 @@ export function parsePageRef(page, ui) {
 export const childDepth = (parent, slug) => slug.slice(parent.length + 1).split('/').length;
 
 function describeError(status, method, path, data, text) {
-  const message = data?.debug_message || [data?.message].flat().filter(Boolean).join('; ') || String(text).slice(0, 500);
+  const message =
+    typeof data === 'object' && data
+      ? data.debug_message || [data.message].flat().filter(Boolean).join('; ')
+      : String(text ?? '').slice(0, 500);
   const details = data?.error_code === 'VALIDATION_ERROR' && data.details ? ` ${JSON.stringify(data.details)}` : '';
   const hint =
     status === 404 ? ' — страница не найдена или нет доступа'
       : status === 401 || status === 403 ? ' — проверь вход и организацию (yandex_status)'
-        : '';
-  return `Вики ответила ${status} на ${method} ${path}: ${data?.error_code ? `${data.error_code} — ` : ''}${message}${details}${hint}`;
+        : status === 429 ? ' — слишком много запросов, повтори через несколько секунд'
+          : '';
+  const what = [data?.error_code, message].filter(Boolean).join(' — ');
+  return `Вики ответила ${status} на ${method} ${path}${what ? `: ${what}` : ''}${details}${hint}`;
 }
 
-/** Запросы к API Вики: путь только от корня API — токен не уходит на другие адреса. */
-export function wikiClient({ api, authorization, orgHeaders, fetch: send = fetch }) {
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Запросы к API Вики: путь только от корня API — токен не уходит на другие адреса.
+ * На 429 (запрос не выполнен) — одна повторная попытка после паузы из Retry-After, не дольше 5 секунд.
+ */
+export function wikiClient({ api, authorization, orgHeaders, fetch: send = fetch, sleep = pause }) {
   return async function request(method, path, body) {
     if (!path.startsWith('/')) throw new Error(`отказ: путь ${path} не от корня API Вики`);
     const headers = { Authorization: await authorization(), ...orgHeaders };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const res = await send(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const init = { method, headers, body: body === undefined ? undefined : JSON.stringify(body) };
+    let res = await send(`${api}${path}`, init);
+    if (res.status === 429) {
+      const after = Number(res.headers.get('Retry-After'));
+      await sleep(Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : 1000, 5000));
+      res = await send(`${api}${path}`, init);
+    }
     const text = await res.text();
     let data = null;
     try {
@@ -89,7 +105,6 @@ export function registerWiki(server, config, { fetch: send } = {}) {
     return r.id ? request('GET', `/pages/${r.id}?${q}`) : request('GET', `/pages?slug=${enc(r.slug)}&${q}`);
   }
   const slugOf = async (r) => r.slug ?? (await getPage(r, '')).slug;
-  const idOf = async (r) => r.id ?? (await getPage(r, '')).id;
   const short = (p) => ({ id: p.id, slug: p.slug, title: p.title, url: url(p.slug), modified_at: p.attributes?.modified_at });
   const silentQ = (silent) => `is_silent=${!!silent}`;
 
@@ -186,11 +201,16 @@ export function registerWiki(server, config, { fetch: send } = {}) {
   defineTool(server, 'wiki_append_to_page', {
     title: 'Вики: дописать в страницу',
     kind: 'write',
-    description: 'Добавляет Markdown в начало (top) или конец (bottom) страницы, остальной текст не трогает.',
+    description: 'Добавляет Markdown отдельным абзацем в начало (top) или конец (bottom) страницы, остальной текст не трогает.',
     input: { page, content: z.string().min(1), location: z.enum(['bottom', 'top']).default('bottom'), silent },
   }, async ({ page: p, content, location, silent: quiet }) => {
-    const id = await idOf(ref(p));
-    const r = await request('POST', `/pages/${id}/append-content?fields=attributes&${silentQ(quiet)}`, { content, body: { location } });
+    // append-content в API срезает пустые строки по краям, и новый абзац слипается с соседним —
+    // поэтому дописываем сами: читаем, ставим пустую строку между частями и пишем без слияния правок
+    const cur = await getPage(ref(p), 'content,attributes');
+    const old = cur.content ?? '';
+    const add = content.trim();
+    const merged = !old.trim() ? add : location === 'top' ? `${add}\n\n${old.replace(/^\s+/, '')}` : `${old.replace(/\s+$/, '')}\n\n${add}`;
+    const r = await request('POST', `/pages/${cur.id}?allow_merge=false&fields=attributes&${silentQ(quiet)}`, { content: merged });
     return short(r);
   });
 

@@ -37,6 +37,11 @@ test('вики: ошибки API читаемые, поля проверки в�
   const request = wikiClient({ api: 'https://api.wiki.yandex.net/v1', authorization: async () => 'OAuth t', orgHeaders: { 'X-Org-Id': '1' }, fetch });
   await assert.rejects(request('POST', '/pages', {}), /400.*VALIDATION_ERROR.*too long/);
   await assert.rejects(request('GET', 'pages'), /путь/);
+  const empty = wikiClient({
+    api: 'https://api.wiki.yandex.net/v1', authorization: async () => 'OAuth t', orgHeaders: {},
+    fetch: async () => new Response('{"error_code": "NOT_FOUND", "debug_message": "", "message": null}', { status: 404 }),
+  });
+  await assert.rejects(empty('GET', '/pages/1'), (err) => err.message === 'Вики ответила 404 на GET /pages/1: NOT_FOUND — страница не найдена или нет доступа');
 });
 
 /** Поддельный сервер собирает обработчики, поддельный fetch отвечает по маршрутам и пишет журнал. */
@@ -109,4 +114,25 @@ test('вики: список — фильтр по глубине', async () => 
   assert.deepEqual(r.pages.map((p) => p.slug), ['homepage/doc/a']);
   const all = await h.call('wiki_list_pages', { page: 'homepage/doc', depth: 0, limit: 50 });
   assert.equal(all.pages.length, 2);
+});
+
+test('вики: дописывание — отдельным абзацем, остальной текст не меняется', async () => {
+  const h = harness({ 'GET /v1/pages': { ...PAGE, content: '# Текст\n\nАбзац.\n' }, 'POST /v1/pages/7': PAGE });
+  await h.call('wiki_append_to_page', { page: 'homepage/doc', content: 'Новое.', location: 'bottom', silent: false });
+  const bottom = h.calls.find((c) => c.key === 'POST /v1/pages/7');
+  assert.equal(bottom.body.content, '# Текст\n\nАбзац.\n\nНовое.');
+  assert.equal(bottom.query.allow_merge, 'false');
+  await h.call('wiki_append_to_page', { page: 'homepage/doc', content: '> Важно', location: 'top', silent: false });
+  assert.equal(h.calls.filter((c) => c.key === 'POST /v1/pages/7')[1].body.content, '> Важно\n\n# Текст\n\nАбзац.\n');
+});
+
+test('вики: при 429 — одна повторная попытка после паузы, потом понятная ошибка', async () => {
+  let n = 0;
+  const waits = [];
+  const fetch = async () => (++n === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '1' } }) : new Response('{"id":1}', { status: 200 }));
+  const request = wikiClient({ api: 'https://api.wiki.yandex.net/v1', authorization: async () => 'OAuth t', orgHeaders: {}, fetch, sleep: async (ms) => waits.push(ms) });
+  assert.deepEqual(await request('GET', '/pages/1'), { id: 1 });
+  assert.deepEqual(waits, [1000]);
+  const busy = wikiClient({ api: 'https://api.wiki.yandex.net/v1', authorization: async () => 'OAuth t', orgHeaders: {}, fetch: async () => new Response('', { status: 429 }), sleep: async () => {} });
+  await assert.rejects(busy('GET', '/pages/1'), /429.*слишком много запросов/);
 });
