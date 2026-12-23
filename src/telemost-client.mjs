@@ -164,21 +164,47 @@ function openXiva({ cookie, connect, timeouts }) {
   const pending = new Map();
   let lastId = 0;
   let alive = true;
+  let timer = null; // подписка, затем пинги
+  let refuse;
   const socket = connect(xivaUrl(sessionUid(cookie)), {
     headers: { Cookie: cookie, Origin: ORIGIN, 'User-Agent': USER_AGENT },
   });
+
+  /** Соединению больше нельзя верить: ждущие вызовы отклоняются, следующий вызов откроет новое. */
+  function fail(message) {
+    if (!alive) return;
+    alive = false;
+    clearTimeout(timer);
+    refuse(new Error(message));
+    for (const { method, reject } of [...pending.values()]) reject(unanswered(`${method}: соединение с Телемостом оборвалось`));
+    // не close(): мёртвая связь не ответит на прощание
+    socket.terminate();
+  }
+
+  /** Пинг раз в timeouts.ping; нет ответа за timeouts.pong — связь мертва (сон ноутбука, смена сети). */
+  function heartbeat() {
+    clearTimeout(timer);
+    if (!alive) return;
+    timer = setTimeout(() => {
+      timer = setTimeout(() => fail('Телемост не ответил на пинг'), timeouts.pong).unref();
+      socket.ping();
+    }, timeouts.ping).unref();
+  }
 
   function call(method, body) {
     return new Promise((resolve, reject) => {
       if (!alive) throw new Error(`${method}: соединение с Телемостом закрыто`);
       const reqId = ++lastId;
       const settle = (done) => (value) => {
-        clearTimeout(timer);
+        clearTimeout(waiting);
         pending.delete(reqId);
         done(value);
       };
       const entry = { method, resolve: settle(resolve), reject: settle(reject) };
-      const timer = setTimeout(() => entry.reject(unanswered(`${method}: Телемост не ответил вовремя`)), timeouts.call);
+      const waiting = setTimeout(() => {
+        entry.reject(unanswered(`${method}: Телемост не ответил вовремя`));
+        fail('Телемост не ответил вовремя');
+      }, timeouts.call);
       pending.set(reqId, entry);
       try {
         socket.send(encodeFrame(reqId, method, { RequestId: randomUUID(), ...body }));
@@ -202,14 +228,8 @@ function openXiva({ cookie, connect, timeouts }) {
   }
 
   return new Promise((resolve, reject) => {
-    const fail = (message) => {
-      clearTimeout(timer);
-      alive = false;
-      reject(new Error(message));
-      for (const { method, reject: drop } of [...pending.values()]) drop(unanswered(`${method}: соединение с Телемостом оборвалось`));
-      socket.close();
-    };
-    const timer = setTimeout(() => fail('Телемост не подтвердил подписку вовремя'), timeouts.subscribe);
+    refuse = reject;
+    timer = setTimeout(() => fail('Телемост не подтвердил подписку вовремя'), timeouts.subscribe);
 
     socket.on('message', (data, isBinary) => {
       if (isBinary) return receive(data);
@@ -220,20 +240,18 @@ function openXiva({ cookie, connect, timeouts }) {
         return;
       }
       if (event?.operation === 'subscribed') {
-        clearTimeout(timer);
+        socket.on('pong', heartbeat);
+        heartbeat();
         resolve({ cookie, subscriptionId: event['subscription-id'], call, close: () => socket.close(), isAlive: () => alive });
       } else if (event?.operation === 'xivaws-error') {
         fail(`Телемост отказал в подключении: ${redact(data, cookie)} — ${COOKIE_HINT}`);
       }
     });
     socket.on('error', (err) => {
-      if (!alive) return;
       const hint = /\b(401|403)\b/.test(err.message) ? ` — ${COOKIE_HINT}` : '';
       fail(`ошибка соединения с Телемостом: ${redact(err.message, cookie)}${hint}`);
     });
-    socket.on('close', () => {
-      if (alive) fail('соединение с Телемостом закрыто');
-    });
+    socket.on('close', () => fail('соединение с Телемостом закрыто'));
   });
 }
 
@@ -245,7 +263,7 @@ function openXiva({ cookie, connect, timeouts }) {
  * fetch, connect и timeouts (мс) подменяются в тестах.
  */
 export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fetch, connect = openSocket, timeouts }) {
-  const limits = { subscribe: 10_000, call: 30_000, ...timeouts };
+  const limits = { subscribe: 10_000, call: 30_000, ping: 20_000, pong: 20_000, ...timeouts };
   let identity = null;
   let xiva = null;
   let opening = null;
@@ -279,7 +297,7 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
     } catch {
       // не JSON — ошибка ниже
     }
-    if (answer?.status !== 'ok') throw new Error(`${method}: Телемост вернул ошибку: ${redact(text, cookie)}`);
+    if (answer?.status !== 'ok') throw new Error(`${method}: Телемост вернул ошибку: ${redact(text, cookie)} — ${COOKIE_HINT}`);
     return answer.data;
   }
 

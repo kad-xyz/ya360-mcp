@@ -22,13 +22,24 @@ test('телемост: время — микросекунды и ISO 8601 в �
   assert.equal(toMcs(1790000000000000), 1790000000000000);
   assert.equal(toMcs('2026-09-21T12:53:20+03:00'), TS);
   assert.equal(toMcs('2026-09-21'), new Date(2026, 8, 21).getTime() * 1000, 'дата без времени — местная полночь');
-  assert.throws(() => toMcs('вчера'), /вчера/);
+  assert.equal(toMcs('2026-09-21 12:53:20.5+0300'), TS + 500_000);
+  assert.equal(toMcs('2026-09-21T09:53Z'), TS - 20_000_000);
+  assert.equal(toMcs('2028-02-29'), new Date(2028, 1, 29).getTime() * 1000);
+  assert.equal(toMcs('2026-09-21T10:00'), new Date(2026, 8, 21, 10).getTime() * 1000, 'без смещения — местное время');
   assert.equal(iso(TS, TZ), '2026-09-21T12:53:20+03:00');
   assert.equal(iso(TS + 999999, TZ), '2026-09-21T12:53:20+03:00');
   assert.equal(iso(TS, 'UTC'), '2026-09-21T09:53:20+00:00');
   assert.equal(iso(TS, 'America/St_Johns'), '2026-09-21T07:23:20-02:30');
   assert.equal(iso(0, TZ), null);
   assert.equal(iso(undefined, TZ), null);
+});
+
+test('телемост: время не в ISO 8601 и несуществующие даты — ошибка, а не другая дата', () => {
+  const wrong = [
+    'вчера', 'вчера 10', '2026-02-31', '2026-02-29T10:00:00Z', '2026-13-01', '2026-00-10', '2026-09-00',
+    '2026-09-21T24:00', '2026-09-21T10:60', '2026-09-21T10:00:00+99:00', 'Sep 21 2026', '2026-9-1', '',
+  ];
+  for (const value of wrong) assert.throws(() => toMcs(value), (err) => err.message.includes(`не понимаю время «${value}»`), value);
 });
 
 test('телемост: пустые поля убираются', () => {
@@ -172,11 +183,12 @@ const tick = () => new Promise((r) => setImmediate(r));
 /** Поддельный сокет: на запрос отвечает answers[method](body) — нагрузкой, готовым кадром (Buffer) или ничем. */
 class FakeSocket extends EventEmitter {
   sent = [];
+  pings = 0;
   closed = false;
 
-  constructor(url, options, { answers, greeting }) {
+  constructor(url, options, { answers, greeting, pong }) {
     super();
-    Object.assign(this, { url, headers: options.headers, answers });
+    Object.assign(this, { url, headers: options.headers, answers, answersPing: pong });
     setImmediate(() => {
       this.emit('open');
       for (const text of greeting) this.text(text);
@@ -196,18 +208,27 @@ class FakeSocket extends EventEmitter {
     if (answer) setImmediate(() => this.emit('message', Buffer.isBuffer(answer) ? answer : dataFrame(reqId, answer), true));
   }
 
+  ping() {
+    this.pings++;
+    if (this.answersPing) setImmediate(() => this.emit('pong'));
+  }
+
   close() {
     this.closed = true;
     setImmediate(() => this.emit('close', 1000));
+  }
+
+  terminate() {
+    this.close();
   }
 }
 
 const SUBSCRIBED = '{"operation":"subscribed","subscription-id":"S"}';
 
-function setup({ answers = {}, greeting = ['{"operation":"ping"}', SUBSCRIBED], cookie = () => COOKIE, fetch, timeouts } = {}) {
+function setup({ answers = {}, greeting = ['{"operation":"ping"}', SUBSCRIBED], cookie = () => COOKIE, fetch, timeouts, pong = true } = {}) {
   const sockets = [];
   const connect = (url, options) => {
-    const socket = new FakeSocket(url, options, { answers: { whoami: () => WHOAMI, ...answers }, greeting });
+    const socket = new FakeSocket(url, options, { answers: { whoami: () => WHOAMI, ...answers }, greeting, pong });
     sockets.push(socket);
     return socket;
   };
@@ -247,8 +268,8 @@ test('телемост: HTTP-запрос — адрес, форма, загол
 
 test('телемост: ошибки HTTP называют метод и не показывают cookie', async () => {
   const failing = (fetch) => setup({ fetch }).telemost.api('search', {});
-  await assert.rejects(failing(async () => Response.json({ status: 'error', data: { echo: COOKIE } })), (err) => /search/.test(err.message) && noSecrets(err));
-  await assert.rejects(failing(async () => new Response('oops', { status: 500 })), /search.*500/);
+  await assert.rejects(failing(async () => Response.json({ status: 'error', data: { echo: COOKIE } })), (err) => /search.*YANDEX_TELEMOST_COOKIE/.test(err.message) && noSecrets(err));
+  await assert.rejects(failing(async () => new Response('oops', { status: 500 })), (err) => /search.*500/.test(err.message) && !/COOKIE/.test(err.message));
   await assert.rejects(failing(async () => new Response('<html>', { status: 200 })), /search/);
   await assert.rejects(failing(async () => {
     throw new TypeError(`Headers.append: "${COOKIE}" is an invalid header value.`);
@@ -410,4 +431,44 @@ test('телемост: обрыв отклоняет ждущие вызовы,
   }
   assert.deepEqual(await telemost.fanout('whoami', {}), WHOAMI);
   assert.equal(sockets.length, 2);
+});
+
+test('телемост: после таймаута соединение закрыто, следующий вызов открывает новое, отправка не повторяется', async () => {
+  const { telemost, sockets } = setup({ timeouts: { call: 30 } });
+  await telemost.me();
+  const history = assert.rejects(telemost.fanout('history', {}), /history/);
+  await assert.rejects(telemost.push(PLAIN), /могло уйти/);
+  await history;
+  assert.equal(sockets[0].closed, true);
+  assert.deepEqual(await telemost.fanout('whoami', {}), WHOAMI);
+  assert.equal(sockets.length, 2);
+  assert.equal(pushes(sockets[0]).length, 1);
+  assert.equal(pushes(sockets[1]).length, 0);
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('телемост: пинг без ответа закрывает соединение, отправка не повторяется', async () => {
+  const { telemost, sockets } = setup({ pong: false, timeouts: { ping: 10, pong: 10 } });
+  await telemost.me();
+  await assert.rejects(telemost.push(PLAIN), /могло уйти/);
+  assert.equal(sockets[0].pings, 1);
+  assert.equal(sockets[0].closed, true);
+  sockets[0].answersPing = true;
+  assert.deepEqual(await telemost.fanout('whoami', {}), WHOAMI);
+  assert.equal(sockets.length, 2);
+  assert.equal(pushes(sockets[1]).length, 0);
+});
+
+test('телемост: пинг с ответом держит соединение, после закрытия пингов нет', async () => {
+  const { telemost, sockets } = setup({ timeouts: { ping: 5, pong: 200 } });
+  await telemost.me();
+  for (let i = 0; i < 100 && sockets[0].pings < 3; i++) await sleep(5);
+  assert.ok(sockets[0].pings >= 3);
+  await telemost.fanout('whoami', {});
+  assert.equal(sockets.length, 1);
+  sockets[0].emit('close', 1006);
+  const { pings } = sockets[0];
+  await sleep(30);
+  assert.equal(sockets[0].pings, pings);
 });

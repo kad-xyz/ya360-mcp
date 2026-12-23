@@ -19,11 +19,16 @@ export function iso(tsMcs, tz) {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${offset}`;
 }
 
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
 /** Точный ts_mcs (число или строка цифр — курсор страницы без потерь) или время ISO 8601 → микросекунды. */
 export function toMcs(value) {
   if (typeof value === 'number' || /^\d+$/.test(value)) return Number(value);
-  // дату без времени JS считает полуночью UTC, а время без смещения — местным; здесь и то и другое местное
-  const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+  // Date.parse понимает и «вчера 10», и 31 февраля — поэтому форму и день месяца проверяем сами
+  const [, y, mo, d, h = '00', mi = '00', s = '00', offset = ''] = ISO_RE.exec(value) ?? [];
+  const realDay = y && new Date(Date.UTC(+y, +mo - 1, +d)).toISOString().startsWith(`${y}-${mo}-${d}`);
+  // без смещения время местное, в том числе у даты без времени
+  const ms = realDay ? Date.parse(`${y}-${mo}-${d}T${h}:${mi}:${s}${offset.replace(/(\d{2})(\d{2})$/, '$1:$2')}`) : NaN;
   if (Number.isNaN(ms)) throw new Error(`не понимаю время «${value}»: нужен ts_mcs или ISO 8601, например 2026-09-28T10:00:00+03:00`);
   return ms * 1000;
 }
