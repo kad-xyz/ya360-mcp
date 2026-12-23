@@ -3,8 +3,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { z } from 'zod';
 import { encodeFrame, decodeFrame, browserId, sessionUid, createTelemost } from '../src/telemost-client.mjs';
 import { iso, toMcs, compact, threadId, messageView, chatView, userView } from '../src/telemost-views.mjs';
+import { loadConfig, readCookieFile, writeSettings, SECRETS } from '../src/config.mjs';
+import { gate, parsePermissions } from '../src/permissions.mjs';
+import { createStore } from '../src/telemost-store.mjs';
+import { registerTelemost } from '../src/telemost.mjs';
 
 const TZ = 'Europe/Moscow';
 const TS = 1789984400000000; // 2026-09-21T12:53:20+03:00
@@ -225,13 +233,21 @@ class FakeSocket extends EventEmitter {
 
 const SUBSCRIBED = '{"operation":"subscribed","subscription-id":"S"}';
 
-function setup({ answers = {}, greeting = ['{"operation":"ping"}', SUBSCRIBED], cookie = () => COOKIE, fetch, timeouts, pong = true } = {}) {
+const GREETING = ['{"operation":"ping"}', SUBSCRIBED];
+
+/** Фабрика поддельных сокетов и список всех открытых. */
+function fakeConnect(answers, { greeting = GREETING, pong = true } = {}) {
   const sockets = [];
   const connect = (url, options) => {
     const socket = new FakeSocket(url, options, { answers: { whoami: () => WHOAMI, ...answers }, greeting, pong });
     sockets.push(socket);
     return socket;
   };
+  return { sockets, connect };
+}
+
+function setup({ answers = {}, greeting = GREETING, cookie = () => COOKIE, fetch, timeouts, pong = true } = {}) {
+  const { sockets, connect } = fakeConnect(answers, { greeting, pong });
   return { sockets, telemost: createTelemost({ cookie, fetch, connect, timeouts }) };
 }
 
@@ -471,4 +487,378 @@ test('телемост: пинг с ответом держит соединен
   const { pings } = sockets[0];
   await sleep(30);
   assert.equal(sockets[0].pings, pings);
+});
+
+// ───────────────────────────────────────────── настройки и права
+
+const NO_COOKIE = ['cookie сессии Телемоста (YANDEX_TELEMOST_COOKIE или YANDEX_TELEMOST_COOKIE_FILE)'];
+
+/** Выполняет проверку с пустой временной папкой настроек. */
+async function withHome(check) {
+  const home = mkdtempSync(join(tmpdir(), 'ya360-mcp-test-'));
+  try {
+    await check(home, (env = {}, options = {}) => loadConfig({ env: { YANDEX_MCP_HOME: home, ...env }, legacyPath: null, ...options }));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** Ошибка про cookie называет обе настройки и не показывает значение. */
+const namesSettings = (err) =>
+  /YANDEX_TELEMOST_COOKIE\b/.test(err.message) && /YANDEX_TELEMOST_COOKIE_FILE/.test(err.message) && !err.message.includes('made-up');
+
+test('телемост: без cookie не подключается, остальные сервисы не затронуты', () => withHome((_home, load) => {
+  const cfg = load({ YANDEX_LOGIN: 'ivan@example.ru', YANDEX_MAIL_APP_PASSWORD: 'x' });
+  assert.deepEqual(cfg.missing('telemost'), NO_COOKIE);
+  assert.deepEqual(cfg.missing('mail'), []);
+  assert.deepEqual(cfg.status().telemost, { enabled: false, missing: NO_COOKIE, confirm: 'elicitation', credentialFrom: null });
+  assert.deepEqual(load({ YANDEX_TELEMOST_COOKIE: '${user_config.telemost_cookie}' }).missing('telemost'), NO_COOKIE);
+}));
+
+test('телемост: cookie из окружения, в сводке его нет', () => withHome(async (_home, load) => {
+  const cookie = 'Session_id=3:1|42.0; yandexuid=7';
+  const cfg = load({ YANDEX_TELEMOST_COOKIE: cookie });
+  assert.deepEqual(cfg.missing('telemost'), []);
+  assert.equal(cfg.telemost.auth, 'cookie');
+  assert.equal(await cfg.telemost.cookie(), cookie);
+  assert.equal(cfg.status().telemost.credentialFrom, 'окружение');
+  assert.ok(!JSON.stringify(cfg.status()).includes('Session_id'));
+  assert.equal(await load({ YANDEX_TELEMOST_COOKIE: `'${cookie}'` }).telemost.cookie(), cookie);
+}));
+
+test('телемост: cookie из хранилища секретов', () => withHome(async (home, load) => {
+  assert.ok(SECRETS.includes('telemost.cookie'));
+  writeSettings(home, {});
+  const cfg = load({}, { secrets: { 'telemost.cookie': 'Session_id=stored|42.0' } });
+  assert.deepEqual(cfg.missing('telemost'), []);
+  assert.equal(await cfg.telemost.cookie(), 'Session_id=stored|42.0');
+  assert.equal(cfg.status().telemost.credentialFrom, cfg.store.name);
+}));
+
+test('телемост: cookie из файла главнее переменной и перечитывается', () => withHome(async (home, load) => {
+  const file = join(home, 'telemost.env');
+  const save = (text) => writeFileSync(file, text, { mode: 0o600 });
+  save("# вход\nTELEMOST_COOKIE='Session_id=file|1.0; q=\"a b\"'  # пояснение\n");
+  const cfg = load({ YANDEX_TELEMOST_COOKIE: 'Session_id=env|2.0', YANDEX_TELEMOST_COOKIE_FILE: file });
+  assert.equal(await cfg.telemost.cookie(), 'Session_id=file|1.0; q="a b"');
+  assert.equal(cfg.status().telemost.credentialFrom, 'файл');
+  assert.ok(!JSON.stringify(cfg.status()).includes('Session_id'));
+  save('YANDEX_TELEMOST_COOKIE=Session_id=new|1.0; a=x #y; b=1\r\n');
+  assert.equal(await cfg.telemost.cookie(), 'Session_id=new|1.0; a=x #y; b=1', 'значение без кавычек — вся строка');
+  save('YANDEX_TELEMOST_COOKIE=\nTELEMOST_COOKIE=Session_id=second|1.0\n');
+  assert.equal(readCookieFile(file), 'Session_id=second|1.0');
+  writeSettings(home, { telemost: { cookieFile: file } });
+  assert.equal(await load({}, { secrets: {} }).telemost.cookie(), 'Session_id=second|1.0');
+}));
+
+test('телемост: путь к файлу cookie — от домашней папки', () => withHome((_home, load) => {
+  assert.equal(load({ YANDEX_TELEMOST_COOKIE_FILE: '~/x/telemost.env' }).telemost.cookieFile, join(homedir(), 'x', 'telemost.env'));
+}));
+
+test('телемост: файл, открытый другим, отвергается', { skip: process.platform === 'win32' && 'на Windows нет прав POSIX' }, () =>
+  withHome(async (home, load) => {
+    const file = join(home, 'telemost.env');
+    writeFileSync(file, 'TELEMOST_COOKIE=Session_id=made-up|1.0\n');
+    chmodSync(file, 0o644);
+    const cfg = load({ YANDEX_TELEMOST_COOKIE_FILE: file });
+    await assert.rejects(cfg.telemost.cookie(), (err) => /chmod 600/.test(err.message) && !err.message.includes('made-up'));
+  }));
+
+test('телемост: негодный cookie — ошибка называет настройки, а не значение', () => withHome(async (home, load) => {
+  await assert.rejects(load({ YANDEX_TELEMOST_COOKIE: 'yandexuid=made-up' }).telemost.cookie(), namesSettings);
+  const file = join(home, 'telemost.env');
+  writeFileSync(file, 'TELEMOST_COOKIE=yandexuid=made-up\n', { mode: 0o600 });
+  await assert.rejects(load({ YANDEX_TELEMOST_COOKIE_FILE: file }).telemost.cookie(), namesSettings);
+  // cookie по ошибке вставлен в поле с путём
+  await assert.rejects(load({ YANDEX_TELEMOST_COOKIE_FILE: 'Session_id=made-up|1.0' }).telemost.cookie(),
+    (err) => /YANDEX_TELEMOST_COOKIE_FILE/.test(err.message) && !err.message.includes('made-up'));
+}));
+
+test('телемост: выключается в настройках, способ подтверждения проверяется', () => withHome((home, load) => {
+  assert.equal(load().telemost.confirm, 'elicitation');
+  assert.equal(load({ YANDEX_TELEMOST_CONFIRM: 'chat' }).telemost.confirm, 'chat');
+  const typo = load({ YANDEX_TELEMOST_CONFIRM: 'push' });
+  assert.equal(typo.telemost.confirm, 'elicitation');
+  assert.match(typo.status().problems.join('\n'), /YANDEX_TELEMOST_CONFIRM/);
+  writeSettings(home, { telemost: { enabled: false, confirm: 'chat' } });
+  const off = load({ YANDEX_TELEMOST_COOKIE: 'Session_id=3:1|42.0' }, { secrets: {} });
+  assert.deepEqual(off.missing('telemost'), ['выключен в настройках']);
+  assert.equal(off.telemost.confirm, 'chat');
+}));
+
+test('телемост: обёртка прав отдаёт исходный сервер', () => {
+  const server = { registerTool() {} };
+  assert.equal(gate(server, new Set()).server, server);
+});
+
+// ───────────────────────────────────────────── копия в памяти
+
+/** Представление сообщения для копии. */
+const stored = (chat_id, ts_mcs, rest = {}) => ({ chat_id, ts_mcs, ...rest });
+
+test('телемост: копия — слова ищутся как префиксы без учёта регистра', () => {
+  const store = createStore();
+  assert.deepEqual(store.search('рел', null, 50), []);
+  assert.deepEqual(store.stats(), { messages: 0, chats: 0, oldest_ts_mcs: null });
+  store.replace('c', 0, 'Команда', [
+    stored('c', 10, { text: 'Релизы выкатили в v1.25', author: 'Анна Ким' }),
+    stored('c', 20, { files: ['итоги_квартала.pdf'], quotes: ['цитата'], forwarded: ['Борис: пересланное'] }),
+  ]);
+  const found = (query) => store.search(query, null, 50).map((m) => m.ts_mcs);
+  for (const query of ['рел', 'РЕЛИЗЫ', 'вык рел', 'анн', 'v1.2', '"рел"* (вык']) assert.deepEqual(found(query), [10], query);
+  for (const query of ['итоги', 'кварт', 'pdf', 'цит', 'борис', 'пересл']) assert.deepEqual(found(query), [20], query);
+  for (const query of ['лиз', 'рел цитата', 'v1.3', '"', '*', '(', '']) assert.deepEqual(found(query), [], query);
+  assert.deepEqual(store.search('рел', null, 50), [
+    { chat: 'Команда', chat_id: 'c', ts_mcs: 10, text: 'Релизы выкатили в v1.25', author: 'Анна Ким' },
+  ]);
+});
+
+test('телемост: копия — имя файла с разложенными буквами находится', () => {
+  const store = createStore();
+  store.replace('c', 0, 'Команда', [stored('c', 1, { files: ['Чёрный.png'.normalize('NFD')] })]);
+  assert.equal(store.search('чёрн', null, 50).length, 1);
+});
+
+test('телемост: копия — фильтр по чату, предел и порядок', () => {
+  const store = createStore();
+  store.replace('a', 0, 'А', [stored('a', 1, { text: 'раз' }), stored('a', 3, { text: 'раз' })]);
+  store.replace('b', 0, 'Б', [stored('b', 2, { text: 'раз' }), { ts_mcs: 9, text: 'раз без чата' }]);
+  const found = (...args) => store.search('раз', ...args).map((m) => m.ts_mcs);
+  assert.deepEqual(found(null, 50), [3, 2, 1]);
+  assert.deepEqual(found(null, 2), [3, 2]);
+  assert.deepEqual(found('a', 50), [3, 1]);
+  assert.deepEqual(found('нет', 50), []);
+  assert.deepEqual(store.stats(), { messages: 3, chats: 2, oldest_ts_mcs: 1 });
+});
+
+test('телемост: копия — замена с момента since убирает удалённое', () => {
+  const store = createStore();
+  store.replace('a', 0, 'А', [stored('a', 1, { text: 'раз' }), stored('a', 5, { text: 'раз' }), stored('a', 6, { text: 'раз' })]);
+  store.replace('b', 0, 'Б', [stored('b', 7, { text: 'раз' })]);
+  store.replace('a', 5, 'А', [stored('a', 6, { text: 'раз исправлено' })]);
+  assert.deepEqual(store.search('раз', null, 50).map((m) => [m.ts_mcs, m.text]), [[7, 'раз'], [6, 'раз исправлено'], [1, 'раз']]);
+  store.replace('b', 0, 'Б', []);
+  assert.deepEqual(store.stats(), { messages: 2, chats: 1, oldest_ts_mcs: 1 });
+});
+
+// ───────────────────────────────────────────── инструменты чтения
+
+const HOUR = 3_600_000_000;
+
+/** Сырое сообщение из истории; thread — состояние треда, начатого этим сообщением. */
+const raw = (chatId, ts, text, thread) => ({
+  ServerMessage: {
+    ServerMessageInfo: { Timestamp: ts, From: { DisplayName: 'Анна', Guid: 'g-1' }, ...(thread ? { ThreadState: thread } : {}) },
+    ClientMessage: { Plain: { ChatId: chatId, Text: { MessageText: text } } },
+  },
+});
+
+/** Поддельная history: чаты [{ ChatId, …, Messages }], страницы — новейшие до MaxTimestamp (не включая его). */
+function historyOf(chats) {
+  return (body) => {
+    if (!body.ChatId) {
+      const isThread = (c) => !!c.thread;
+      return { Chats: chats.filter((c) => isThread(c) === !!body.Threads).map(({ thread, Messages, ...c }) => c) };
+    }
+    const chat = chats.find((c) => c.ChatId === body.ChatId);
+    if (!chat) return { Chats: [] };
+    const page = (chat.Messages ?? [])
+      .filter((m) => m.ServerMessage.ServerMessageInfo.Timestamp < (body.MaxTimestamp ?? Infinity))
+      .sort((a, b) => b.ServerMessage.ServerMessageInfo.Timestamp - a.ServerMessage.ServerMessageInfo.Timestamp)
+      .slice(0, body.Limit);
+    return { Chats: [{ ...chat, Messages: page }] };
+  };
+}
+
+/**
+ * Инструменты на поддельных fetch и сокете: api[method](params) — данные HTTP-ответа.
+ * Аргументы проходят через схему инструмента, как у настоящего сервера.
+ */
+function tools({ chats = [], answers = {}, api = {}, permissions = 'read' } = {}) {
+  const registered = {};
+  const requests = [];
+  const { sockets, connect } = fakeConnect({ history: historyOf(chats), ...answers });
+  const fetch = async (_url, init) => {
+    const { method, params } = JSON.parse(init.body.get('request'));
+    requests.push({ method, params });
+    return Response.json({ status: 'ok', data: api[method](params) });
+  };
+  const server = gate({ registerTool: (name, cfg, cb) => (registered[name] = { ...cfg, cb }) }, parsePermissions(permissions));
+  const config = { tz: TZ, telemost: { confirm: 'elicitation', cookie: async () => COOKIE } };
+  registerTelemost(server, config, { fetch, connect, now: () => TS / 1000 });
+  const call = async (name, args = {}) => {
+    const { inputSchema, cb } = registered[name];
+    const res = await cb(z.object(inputSchema).parse(args));
+    const text = res.content[0].text;
+    return res.isError ? { error: text } : JSON.parse(text);
+  };
+  /** Тела запросов history без служебного RequestId. */
+  const histories = () => sockets.flatMap((s) => s.sent).filter((x) => x.method === 'history').map(({ body: { RequestId, ...body } }) => body);
+  return { call, registered, requests, histories, sockets };
+}
+
+const READ_TOOLS = [
+  'telemost_get_chat', 'telemost_get_messages', 'telemost_get_thread', 'telemost_get_users', 'telemost_list_chats',
+  'telemost_search_messages', 'telemost_search_synced', 'telemost_sync', 'telemost_whoami',
+];
+
+test('телемост: права read — только инструменты чтения, до первого вызова сети нет', () => {
+  const { registered, sockets, requests } = tools();
+  assert.deepEqual(Object.keys(registered).sort(), READ_TOOLS);
+  assert.ok(Object.values(registered).every((t) => t.annotations.readOnlyHint));
+  assert.deepEqual([sockets.length, requests.length], [0, 0]);
+  assert.deepEqual(Object.keys(tools({ permissions: 'mail.read' }).registered), []);
+});
+
+test('телемост: whoami', async () => {
+  assert.deepEqual(await tools().call('telemost_whoami'), ME);
+});
+
+test('телемост: список чатов — новые сверху, фильтр по имени, предел', async () => {
+  const chats = [
+    { ChatId: '0/0/old', ChatInfo: { Name: 'Старый релиз' }, LastTsMcs: TS - HOUR },
+    { ChatId: '0/0/quiet', ChatInfo: { Name: 'Тихий' } },
+    { ChatId: '0/0/new', ChatInfo: { Name: 'Релизы' }, LastTsMcs: TS },
+  ];
+  const t = tools({ chats });
+  const names = async (args) => (await t.call('telemost_list_chats', args)).map((c) => c.name);
+  assert.deepEqual(await names(), ['Релизы', 'Старый релиз', 'Тихий']);
+  assert.deepEqual(t.histories(), [{ Limit: 1, ChatDataFilter: {}, MinTimestamp: 0 }]);
+  assert.deepEqual(await names({ query: 'РЕЛИЗ' }), ['Релизы', 'Старый релиз']);
+  assert.deepEqual(await names({ query: 'релиз', limit: 1 }), ['Релизы']);
+  assert.deepEqual(await tools().call('telemost_list_chats'), []);
+  assert.deepEqual(await tools({ answers: { history: () => ({ Status: 1 }) } }).call('telemost_list_chats'), []);
+});
+
+test('телемост: чат — описание, роль и первые 200 участников', async () => {
+  const members = Array.from({ length: 201 }, (_, i) => `g-${i}`);
+  const t = tools({
+    api: {
+      get_chats_info: ({ chat_ids: [id] }) => ({
+        chats: id === '0/0/group' ? [{ name: 'Команда', description: 'о работе', role: 'admin', members_count: 201, members }] : [],
+      }),
+      get_users_data: ({ guids }) => ({ users: guids.slice(0, 1).map((guid) => ({ guid, display_name: 'Анна' })) }),
+    },
+  });
+  assert.deepEqual(await t.call('telemost_get_chat', { chat_id: '0/0/group' }), {
+    chat_id: '0/0/group', name: 'Команда', description: 'о работе', my_role: 'admin', members_count: 201,
+    members: [{ guid: 'g-0', name: 'Анна' }],
+  });
+  assert.deepEqual(t.requests, [
+    { method: 'get_chats_info', params: { chat_ids: ['0/0/group'] } },
+    { method: 'get_users_data', params: { guids: members.slice(0, 200) } },
+  ]);
+  assert.match((await t.call('telemost_get_chat', { chat_id: 'нет' })).error, /чат «нет» не найден/);
+});
+
+const GROUP = '0/0/group';
+const THREAD = threadId(GROUP, TS - 2 * HOUR);
+const withThread = () => [
+  {
+    ChatId: GROUP, ChatInfo: { Name: 'Команда' }, LastTsMcs: TS,
+    Messages: [
+      raw(GROUP, TS, 'последнее'),
+      raw(GROUP, TS - 2 * HOUR, 'начало треда', { LastSeqNo: 60, LastTsMcs: TS - HOUR }),
+      raw(GROUP, TS - HOUR, 'среднее'),
+    ],
+  },
+  {
+    ChatId: THREAD, thread: true, LastTsMcs: TS - HOUR,
+    ThreadParentMessage: raw(GROUP, TS - 2 * HOUR, 'начало треда').ServerMessage,
+    Messages: Array.from({ length: 60 }, (_, i) => raw(THREAD, TS - HOUR - i, `ответ ${i}`)),
+  },
+];
+
+test('телемост: сообщения — по времени, с последними ответами тредов', async () => {
+  const t = tools({ chats: withThread() });
+  const messages = await t.call('telemost_get_messages', { chat_id: GROUP });
+  assert.deepEqual(messages.map((m) => m.text), ['начало треда', 'среднее', 'последнее']);
+  assert.equal(messages[0].replies.length, 50);
+  assert.equal(messages[0].replies.at(-1).text, 'ответ 0');
+  assert.ok(messages[0].replies[0].ts_mcs < messages[0].replies[1].ts_mcs);
+  assert.ok(!('replies' in messages[1]));
+  assert.deepEqual(t.histories(), [{ ChatId: GROUP, Limit: 50 }, { ChatId: THREAD, Limit: 50 }]);
+});
+
+test('телемост: сообщения — страница назад, без тредов, пустой чат', async () => {
+  const t = tools({ chats: withThread() });
+  const older = await t.call('telemost_get_messages', { chat_id: GROUP, before: TS, limit: 1, include_threads: false });
+  assert.deepEqual(older.map((m) => m.text), ['среднее']);
+  await t.call('telemost_get_messages', { chat_id: GROUP, before: iso(TS, TZ), include_threads: false });
+  await t.call('telemost_get_messages', { chat_id: GROUP, before: String(TS), include_threads: false });
+  assert.deepEqual(t.histories(), [
+    { ChatId: GROUP, Limit: 1, MaxTimestamp: TS },
+    { ChatId: GROUP, Limit: 50, MaxTimestamp: TS },
+    { ChatId: GROUP, Limit: 50, MaxTimestamp: TS },
+  ]);
+  assert.deepEqual(await t.call('telemost_get_messages', { chat_id: 'нет' }), []);
+  assert.match((await t.call('telemost_get_messages', { chat_id: GROUP, before: 'вчера' })).error, /не понимаю время/);
+});
+
+test('телемост: тред — родитель и ответы', async () => {
+  const t = tools({ chats: withThread() });
+  const { parent, replies } = await t.call('telemost_get_thread', { thread_id: THREAD, limit: 2 });
+  assert.equal(parent.text, 'начало треда');
+  assert.deepEqual(replies.map((m) => m.text), ['ответ 1', 'ответ 0']);
+  const older = await t.call('telemost_get_thread', { thread_id: THREAD, before: replies[0].ts_mcs, limit: 1 });
+  assert.deepEqual(older.replies.map((m) => m.text), ['ответ 2']);
+  assert.deepEqual(await t.call('telemost_get_thread', { thread_id: 'нет' }), { parent: null, replies: [] });
+});
+
+test('телемост: поиск на сервере', async () => {
+  const hit = { data: raw(GROUP, TS, 'релиз готов').ServerMessage, matches: { text: [[0, 5]] } };
+  const t = tools({ api: { search: ({ query }) => (query === 'релиз' ? { messages: { items: [hit] } } : {}) } });
+  assert.deepEqual(await t.call('telemost_search_messages', { query: 'релиз' }), [
+    { chat_id: GROUP, ts: iso(TS, TZ), ts_mcs: TS, author: 'Анна', author_guid: 'g-1', text: 'релиз готов', matches: [[0, 5]] },
+  ]);
+  assert.deepEqual(await t.call('telemost_search_messages', { query: 'нет', chat_id: GROUP, limit: 5 }), []);
+  assert.deepEqual(t.requests.map((r) => r.params), [
+    { query: 'релиз', limit: 50, entities: ['messages'] },
+    { query: 'нет', limit: 5, entities: ['messages'], chat_id: GROUP },
+  ]);
+});
+
+test('телемост: люди по guid', async () => {
+  const t = tools({ api: { get_users_data: ({ guids }) => ({ users: guids.map((guid) => ({ guid, email: `${guid}@example.com` })) }) } });
+  assert.deepEqual(await t.call('telemost_get_users', { guids: ['a', 'b'] }), [
+    { guid: 'a', email: 'a@example.com' }, { guid: 'b', email: 'b@example.com' },
+  ]);
+});
+
+test('телемост: загрузка истории и поиск по ней', async () => {
+  const day = 24 * HOUR;
+  const since = TS - 7 * day;
+  // поздний ответ под сообщением, которое старше периода: сам чат такого треда не покажет
+  const oldThread = threadId(GROUP, TS - 30 * day);
+  const chats = [
+    ...withThread(),
+    { ChatId: oldThread, thread: true, LastTsMcs: TS - day, Messages: [raw(oldThread, TS - day, 'поздний ответ'), raw(oldThread, TS - 20 * day, 'давний ответ')] },
+    { ChatId: threadId(GROUP, 1), thread: true, LastTsMcs: since - 1, Messages: [] },
+    { ChatId: '0/0/busy', ChatInfo: { Name: 'Болтовня' }, LastTsMcs: TS - 1, Messages: Array.from({ length: 120 }, (_, i) => raw('0/0/busy', TS - 1 - i, `шум ${i}`)) },
+    { ChatId: '0/0/stale', ChatInfo: { Name: 'Забытый' }, LastTsMcs: since - 1, Messages: [raw('0/0/stale', since - 1, 'старое')] },
+  ];
+  const t = tools({ chats });
+  assert.deepEqual(await t.call('telemost_search_synced', { query: 'ответ' }), []);
+
+  const report = await t.call('telemost_sync');
+  assert.deepEqual(report, {
+    since: iso(since, TZ), threads: 2, synced: { Команда: 3, Болтовня: 120, 'Команда › тред': 61 },
+    store: { messages: 184, chats: 4, oldest_ts_mcs: TS - day },
+  });
+  assert.ok(t.histories().some((b) => b.Threads === true && b.Limit === 0 && b.MinTimestamp === since && !Object.keys(b.ChatDataFilter).length));
+
+  const [late, ...rest] = await t.call('telemost_search_synced', { query: 'позд отв' });
+  assert.deepEqual([late.chat, late.chat_id, late.text, rest.length], ['Команда › тред', oldThread, 'поздний ответ', 0]);
+  const [found] = await t.call('telemost_search_synced', { query: 'послед', chat_id: GROUP });
+  assert.equal(found.chat, 'Команда');
+  assert.equal((await t.call('telemost_search_synced', { query: 'шум' })).length, 50);
+  assert.deepEqual(await t.call('telemost_search_synced', { query: 'давний' }), []);
+});
+
+test('телемост: загрузка одного чата — только он и его треды', async () => {
+  const chats = [...withThread(), { ChatId: '7/1/x', ChatInfo: { Name: 'Другой' }, LastTsMcs: TS, Messages: [raw('7/1/x', TS, 'чужое')] }];
+  const t = tools({ chats });
+  const { threads, synced } = await t.call('telemost_sync', { chat_id: GROUP, days: 1 });
+  assert.deepEqual({ threads, synced }, { threads: 1, synced: { Команда: 3, 'Команда › тред': 60 } });
+  assert.deepEqual(await t.call('telemost_search_synced', { query: 'чужое' }), []);
 });

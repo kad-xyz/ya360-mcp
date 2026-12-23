@@ -28,7 +28,7 @@ test('только переменные окружения: по умолчан�
       legacyPath: null,
     });
     assert.equal(cfg.source, 'переменные окружения');
-    assert.deepEqual([...cfg.permissions], ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read']);
+    assert.deepEqual([...cfg.permissions], ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read', 'telemost.read']);
     assert.equal(cfg.tz, 'Asia/Omsk');
     assert.deepEqual(cfg.missing('mail'), []);
     assert.match(cfg.missing('calendar').join(), /пароль приложения/);
@@ -123,7 +123,7 @@ test('YANDEX_MCP_READONLY=1 оставляет только чтение, даж
   try {
     writeSettings(home, { permissions: 'full' });
     const cfg = loadConfig({ env: { YANDEX_MCP_HOME: home, YANDEX_MCP_READONLY: '1' }, legacyPath: null, secrets: {} });
-    assert.deepEqual([...cfg.permissions].sort(), ['calendar.read', 'mail.read', 'tracker.read', 'wiki.read']);
+    assert.deepEqual([...cfg.permissions].sort(), ['calendar.read', 'mail.read', 'telemost.read', 'tracker.read', 'wiki.read']);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -133,7 +133,7 @@ test('опечатка в правах не роняет сервер: реги�
   const env = (p) => loadConfig({ env: { YANDEX_MCP_HOME: tmpdir(), YANDEX_MCP_PERMISSIONS: p }, legacyPath: null });
   assert.ok(env('Assist').permissions.has('mail.draft'));
   const bad = env('только чтение');
-  assert.deepEqual([...bad.permissions], ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read']);
+  assert.deepEqual([...bad.permissions], ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read', 'telemost.read']);
   assert.match(bad.status().problems.join(), /права не разобраны/);
 });
 
