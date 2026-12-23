@@ -40,7 +40,7 @@
     "start": "node src/main.mjs",
     "setup": "node src/main.mjs setup",
     "doctor": "node src/main.mjs doctor",
-    "test": "node --test test/unit.test.mjs test/config.test.mjs test/oauth.test.mjs test/tools.test.mjs test/wiki.test.mjs",
+    "test": "node --test test/unit.test.mjs test/config.test.mjs test/oauth.test.mjs test/tools.test.mjs test/wiki.test.mjs test/telemost.test.mjs",
     "smoke": "node test/smoke.mjs",
     "build": "node scripts/build.mjs",
     "check:dist": "node scripts/build.mjs --check",
@@ -59,6 +59,7 @@
     "mailparser": "^3.9.28",
     "nodemailer": "^10.0.10",
     "tsdav": "^2.3.4",
+    "ws": "^8.23.4",
     "zod": "^4.6.5"
   },
   "devDependencies": {
