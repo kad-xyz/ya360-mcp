@@ -194,9 +194,10 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
 
   /** Проверенный адресат и текст вопроса. Негодный адресат или текст — ошибка, до вопроса дело не доходит. */
   async function prepare({ chat_id, text, thread_of, reply_to }) {
+    const { uid } = await client.me();
     const chats = (await allChats()).map((c) => chatView(c, tz));
     const target = await sendTarget({ chatId: chat_id, threadOf: thread_of, replyTo: reply_to }, { chats, chatPage });
-    return { target, confirmation: confirmationText(target, text) };
+    return { target: { ...target, uid }, confirmation: confirmationText(target, text) };
   }
 
   /** Об отменённом вызове модель уже узнала как о неудаче и может повторить его: отправлять по нему нельзя. */
@@ -207,7 +208,7 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
   /** Отправляет сообщение. Вызывать только после согласия пользователя с confirmation этого же адресата и текста. */
   async function post(target, text, signal) {
     stopIfCancelled(signal);
-    const { MessageInfo: info } = await client.push(plainMessage(target, text), { signal });
+    const { MessageInfo: info } = await client.push(plainMessage(target, text), { signal, uid: target.uid });
     const tsMcs = info?.TimestampMcs ?? null;
     return { sent: true, chat_id: target.chatId, ts_mcs: tsMcs, ts: iso(tsMcs, tz) };
   }

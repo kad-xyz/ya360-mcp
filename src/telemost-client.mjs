@@ -159,7 +159,7 @@ function openSocket(url, options) {
 /** Запрос ушёл, но ответа не будет: для отправки сообщения это не то же самое, что отказ. */
 const unanswered = (message) => Object.assign(new Error(message), { unanswered: true });
 
-/** Один WebSocket: ждёт подтверждения подписки, затем сопоставляет ответы запросам по reqId. */
+/** Один WebSocket: ready — подтверждение подписки с её id, call — запрос с ответом по reqId, drop — оборвать самим. */
 function openXiva({ cookie, connect, timeouts }) {
   const pending = new Map();
   let lastId = 0;
@@ -227,7 +227,7 @@ function openXiva({ cookie, connect, timeouts }) {
     else entry.reject(new Error(`${entry.method}: прокси Телемоста вернул код ${frame.code}`));
   }
 
-  return new Promise((resolve, reject) => {
+  const ready = new Promise((resolve, reject) => {
     refuse = reject;
     timer = setTimeout(() => fail('Телемост не подтвердил подписку вовремя'), timeouts.subscribe);
 
@@ -242,7 +242,7 @@ function openXiva({ cookie, connect, timeouts }) {
       if (event?.operation === 'subscribed') {
         socket.on('pong', heartbeat);
         heartbeat();
-        resolve({ cookie, subscriptionId: event['subscription-id'], call, close: () => socket.close(), isAlive: () => alive });
+        resolve(event['subscription-id']);
       } else if (event?.operation === 'xivaws-error') {
         fail(`Телемост отказал в подключении: ${redact(data, cookie)} — ${COOKIE_HINT}`);
       }
@@ -253,27 +253,44 @@ function openXiva({ cookie, connect, timeouts }) {
     });
     socket.on('close', () => fail('соединение с Телемостом закрыто'));
   });
+  return { ready, call, drop: fail, isAlive: () => alive };
 }
 
 // ───────────────────────────────────────────── клиент
 
 /**
  * Клиент Телемоста: HTTP-запросы и сокет, который открывается при первой надобности и заново после обрыва.
- * cookie() вызывается перед каждым запросом и подключением: новый cookie действует без перезапуска.
+ * cookie() вызывается перед каждым обращением: сменился — прежнее соединение рвётся и вход выполняется заново,
+ * не читается — соединение рвётся, а вызов завершается ошибкой.
  * fetch, connect и timeouts (мс) подменяются в тестах.
  */
 export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fetch, connect = openSocket, timeouts }) {
   const limits = { subscribe: 10_000, call: 30_000, ping: 20_000, pong: 20_000, ...timeouts };
-  let identity = null;
-  let xiva = null;
-  let opening = null;
+  let link = null; // { cookie, socket, ready } — последнее соединение, в том числе ещё открывается или уже оборвано
+  let identity = null; // { cookie, me } — последний удачный вход и его cookie
+
+  /** Cookie на сейчас. Соединение, открытое с другим, рвётся: старый вход не должен работать после замены. */
+  async function currentCookie() {
+    let cookie;
+    try {
+      cookie = await readCookie();
+    } catch (err) {
+      link?.socket.drop('cookie Телемоста больше не доступен');
+      throw err;
+    }
+    if (link && link.cookie !== cookie) link.socket.drop('cookie Телемоста сменился — повтори вызов');
+    return cookie;
+  }
 
   async function api(method, params) {
-    const cookie = await readCookie();
+    let cookie = await currentCookie();
+    let me = identity?.me;
+    // вход уже был, но с другим cookie: uid и организацию для заголовков узнаём заново
+    if (identity && identity.cookie !== cookie) ({ cookie, me } = await session());
     const headers = { ...API_HEADERS, 'X-Request-Id': randomUUID(), 'X-Request-Attempt': '0', Cookie: cookie };
-    if (identity) {
-      headers['X-Uid'] = String(identity.uid);
-      headers['X-Ya-Organization-Id'] = String(identity.organization_id);
+    if (me) {
+      headers['X-Uid'] = String(me.uid);
+      headers['X-Ya-Organization-Id'] = String(me.organization_id);
     }
     const body = new FormData();
     body.append('request', JSON.stringify({ method, params }));
@@ -301,13 +318,13 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
     return answer.data ?? {};
   }
 
-  async function login() {
-    const opened = await openXiva({ cookie: await readCookie(), connect, timeouts: limits });
+  async function login(cookie, socket) {
     try {
-      const { UserInfo: info } = await opened.call('whoami', {});
+      const subscriptionId = await socket.ready;
+      const { UserInfo: info } = await socket.call('whoami', {});
       if (!info) throw new Error('whoami: в ответе Телемоста нет UserInfo');
       const organization = info.OrganizationInfos?.[0];
-      identity = {
+      const me = {
         uid: info.Uid,
         guid: info.Guid,
         name: info.DisplayName,
@@ -315,21 +332,22 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
         organization_id: organization?.OrganizationId ?? 0,
         organization: organization?.OrganizationName,
       };
+      identity = { cookie, me };
+      return { cookie, me, subscriptionId, call: socket.call };
     } catch (err) {
-      opened.close();
+      socket.drop('вход в Телемост не удался');
       throw err;
     }
-    xiva = opened;
-    return opened;
   }
 
-  /** Живое соединение; одновременные вызовы ждут одного и того же входа. */
+  /** Живое соединение с нынешним cookie; одновременные вызовы ждут одного и того же входа. */
   async function session() {
-    if (xiva?.isAlive()) return xiva;
-    opening ??= login().finally(() => {
-      opening = null;
-    });
-    return opening;
+    const cookie = await currentCookie();
+    if (!link?.socket.isAlive()) {
+      const socket = openXiva({ cookie, connect, timeouts: limits });
+      link = { cookie, socket, ready: login(cookie, socket) };
+    }
+    return link.ready;
   }
 
   return {
@@ -339,10 +357,14 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
     /**
      * Отправляет одно ClientMessage.Plain. Никогда не повторяет сама: повтор мог бы отправить сообщение дважды.
      * signal — отмена вызова: проверяется после подключения, перед самой отправкой.
+     * uid — от чьего имени согласовано сообщение: если cookie сменили на чужой, оно не уйдёт.
      */
-    async push(plain, { signal } = {}) {
+    async push(plain, { signal, uid } = {}) {
       const opened = await session();
       if (signal?.aborted) throw new Error('вызов отменён — сообщение не отправлено');
+      if (uid !== undefined && opened.me.uid !== uid) {
+        throw new Error('сообщение не отправлено: вход в Телемост сменился на другой аккаунт — подготовь сообщение заново');
+      }
       if (!opened.subscriptionId) throw new Error('Телемост не прислал id подписки — отправить сообщение нельзя');
       const body = {
         ClientTransportId: { XivaSubscriptionId: opened.subscriptionId },
@@ -366,8 +388,7 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
 
     /** Кто вошёл: { uid, guid, name, email, organization_id, organization }. */
     async me() {
-      await session();
-      return identity;
+      return (await session()).me;
     },
   };
 }

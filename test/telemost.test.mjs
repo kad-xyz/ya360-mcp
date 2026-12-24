@@ -454,6 +454,100 @@ test('телемост: обрыв отклоняет ждущие вызовы,
   assert.equal(sockets.length, 2);
 });
 
+const OTHER = COOKIE.replace('|42.', '|43.');
+/** Клиент, чей cookie меняется на ходу: whoami отвечает тем, с чьим cookie открыт сокет. */
+function switching(options = {}) {
+  const state = { cookie: COOKIE };
+  const uids = [];
+  const { sockets, connect } = fakeConnect(options.answers ?? {});
+  const telemost = createTelemost({
+    cookie: async () => {
+      if (!state.cookie) throw new Error('файл cookie Телемоста не найден');
+      return state.cookie;
+    },
+    connect: (url, init) => {
+      const socket = connect(url, init);
+      const uid = sessionUid(init.headers.Cookie);
+      socket.answers.whoami = () => ({ UserInfo: { Uid: uid, Guid: `g-${uid}`, OrganizationInfos: [{ OrganizationId: uid + 1000 }] } });
+      return socket;
+    },
+    fetch: async (_url, init) => {
+      const headers = new Headers(init.headers);
+      uids.push([headers.get('Cookie'), headers.get('X-Uid'), headers.get('X-Ya-Organization-Id')]);
+      return Response.json({ status: 'ok', data: {} });
+    },
+  });
+  return { state, uids, sockets, telemost };
+}
+
+test('телемост: смена cookie — новое соединение и новый вход, прежний cookie больше не используется', async () => {
+  const { state, uids, sockets, telemost } = switching();
+  assert.equal((await telemost.me()).uid, 42);
+  await telemost.me();
+  await telemost.api('search', {});
+  assert.equal(sockets.length, 1, 'cookie прежний — сокет один');
+  state.cookie = OTHER;
+  // одновременные вызовы переподключаются один раз
+  const [me, other] = await Promise.all([telemost.me(), telemost.me(), telemost.api('search', {})]);
+  assert.deepEqual([me.uid, other.uid], [43, 43]);
+  assert.deepEqual(sockets.map((s) => [s.headers.Cookie, s.closed]), [[COOKIE, true], [OTHER, false]]);
+  assert.deepEqual(uids, [[COOKIE, '42', '1042'], [OTHER, '43', '1043']]);
+});
+
+test('телемост: смена cookie — первым идёт HTTP-запрос, он уже с новым uid', async () => {
+  const { state, uids, sockets, telemost } = switching();
+  await telemost.me();
+  state.cookie = OTHER;
+  await telemost.api('search', {});
+  assert.deepEqual(uids, [[OTHER, '43', '1043']]);
+  assert.deepEqual([sockets.length, sockets[0].closed], [2, true]);
+});
+
+test('телемост: смена cookie обрывает ждущие вызовы, отправка не повторяется', async () => {
+  const { state, sockets, telemost } = switching();
+  await telemost.me();
+  const history = assert.rejects(telemost.fanout('history', {}), /history.*соединение/);
+  const push = assert.rejects(telemost.push(PLAIN), /могло уйти — перечитай чат/);
+  while (!pushes(sockets[0]).length) await tick();
+  state.cookie = OTHER;
+  assert.equal((await telemost.me()).uid, 43);
+  await Promise.all([history, push]);
+  assert.deepEqual(sockets.map((s) => pushes(s).length), [1, 0]);
+});
+
+test('телемост: смена cookie во время подключения — побеждает новый', async () => {
+  const { state, sockets, telemost } = switching();
+  const old = assert.rejects(telemost.me(), /cookie Телемоста сменился/);
+  while (!sockets.length) await Promise.resolve();
+  state.cookie = OTHER;
+  assert.equal((await telemost.me()).uid, 43);
+  await old;
+  assert.deepEqual(sockets.map((s) => s.closed), [true, false]);
+});
+
+test('телемост: cookie перестал читаться — вызов падает с этой ошибкой, соединение закрыто', async () => {
+  for (const use of [(t) => t.me(), (t) => t.api('search', {}), (t) => t.push(PLAIN)]) {
+    const { state, uids, sockets, telemost } = switching();
+    await telemost.me();
+    state.cookie = null;
+    await assert.rejects(use(telemost), /файл cookie Телемоста не найден/);
+    assert.deepEqual([sockets.length, sockets[0].closed, uids.length, pushes(sockets[0]).length], [1, true, 0, 0]);
+    state.cookie = COOKIE;
+    assert.equal((await telemost.me()).uid, 42);
+    assert.equal(sockets.length, 2);
+  }
+});
+
+test('телемост: согласованное одним аккаунтом не уходит от имени другого', async () => {
+  const { state, sockets, telemost } = switching({ answers: { push: () => ({ Status: 1 }) } });
+  const { uid } = await telemost.me();
+  state.cookie = `${COOKIE}; fresh=1`;
+  assert.equal((await telemost.push(PLAIN, { uid })).Status, 1, 'обновлённый cookie того же аккаунта годится');
+  state.cookie = OTHER;
+  await assert.rejects(telemost.push(PLAIN, { uid }), /не отправлено.*другой аккаунт/);
+  assert.deepEqual(sockets.map((s) => pushes(s).length), [0, 1, 0]);
+});
+
 test('телемост: после таймаута соединение закрыто, следующий вызов открывает новое, отправка не повторяется', async () => {
   const { telemost, sockets } = setup({ timeouts: { call: 30 } });
   await telemost.me();
@@ -700,7 +794,7 @@ function historyOf(chats) {
  * Аргументы проходят через схему инструмента, как у настоящего сервера.
  * client — сторона клиента MCP: { capabilities, elicit(params, options) }, clock.ms — текущее время.
  */
-function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confirm = 'elicitation', client = {}, clock = { ms: TS / 1000 }, drafts } = {}) {
+function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confirm = 'elicitation', client = {}, clock = { ms: TS / 1000 }, drafts, cookie = () => COOKIE } = {}) {
   const registered = {};
   const requests = [];
   const { sockets, connect } = fakeConnect({ history: historyOf(chats), ...answers });
@@ -713,7 +807,7 @@ function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confi
     registerTool: (name, cfg, cb) => (registered[name] = { ...cfg, cb }),
     server: { getClientCapabilities: () => client.capabilities, elicitInput: async (...args) => client.elicit(...args) },
   }, parsePermissions(permissions));
-  const config = { tz: TZ, telemost: { confirm, cookie: async () => COOKIE } };
+  const config = { tz: TZ, telemost: { confirm, cookie: async () => cookie() } };
   registerTelemost(server, config, { fetch, connect, now: () => clock.ms, drafts });
   const call = async (name, args = {}, signal = new AbortController().signal) => {
     const { inputSchema, cb } = registered[name];
@@ -1282,6 +1376,18 @@ test('телемост: черновик отправляется один ра�
   assert.match(second.error, /черновик/);
   assert.match((await confirm()).error, /черновик/);
   assert.deepEqual(t.posted().map((p) => [p.ChatId, p.Text.MessageText]), [[RELEASE_THREAD, 'ок']]);
+});
+
+test('телемост: черновик, подтверждённый одним аккаунтом, не уходит после смены cookie на чужой', async () => {
+  let uid = 42;
+  const t = chatMode({
+    cookie: () => COOKIE.replace('|42.', `|${uid}.`),
+    answers: { whoami: () => ({ UserInfo: { Uid: uid } }), push: () => ({ Status: 1 }) },
+  });
+  const { draft_id } = await t.call('telemost_draft_message', { chat_id: GROUP, text: 'ок' });
+  uid = 43;
+  assert.match((await t.call('telemost_confirm_message', { draft_id })).error, /другой аккаунт/);
+  assert.deepEqual(t.posted(), []);
 });
 
 test('телемост: неудачная отправка черновика не повторяется', async () => {
