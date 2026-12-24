@@ -61,7 +61,7 @@
     "permissions": {
       "type": "string",
       "title": "Права",
-      "description": "read — только чтение; assist — ещё комментарии, черновики, раскладка почты; full — всё. Можно группы: read,tracker.comment или full,-mail.send. Пусто — только чтение.",
+      "description": "read — только чтение; assist — ещё комментарии, черновики, раскладка почты; full — всё. Можно группы: read,tracker.comment или full,-mail.send,-telemost.send. Пусто — только чтение.",
       "default": ""
     },
     "mail_app_password": {
@@ -119,7 +119,7 @@
     "telemost_cookie_file": {
       "type": "string",
       "title": "Файл с cookie Телемоста",
-      "description": "Вместо поля выше: путь к файлу со строкой YANDEX_TELEMOST_COOKIE=…, доступному только вам (chmod 600). Главнее поля; перечитывается при каждом обращении. Необязательно.",
+      "description": "Вместо поля выше: путь к файлу со строкой YANDEX_TELEMOST_COOKIE=…, доступному только вам (chmod 600). Главнее поля; новый cookie в файле действует со следующего обращения, без перезапуска. Необязательно.",
       "default": ""
     },
     "telemost_confirm": {

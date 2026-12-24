@@ -29,7 +29,7 @@ endorsed by Yandex LLC.
 | Mail | folders, search (Cyrillic and exact sender address), read without marking as read, text of attachments with fragment search | draft, send, flags, move between folders |
 | Calendar | calendars, events with recurrence expansion and video-meeting link | create, edit, delete events |
 | Wiki | page by link or address (Markdown text), child pages, full-text search | create a page, append to the top or bottom, rewrite (guarded against overwriting others' edits), delete and restore |
-| Telemost chats ([optional](#telemost-chats)) | chats and their members, messages with threads, search across the whole history, loading recent days into memory for prefix search, people | send a message to a chat or thread, also as a quoted reply — only after you confirm the exact text and destination |
+| Telemost chats ([optional](#telemost-chats)) | chats and their members, messages with threads, search across the whole history, loading recent days into memory for prefix search, people | send a message to a chat or thread, also as a quoted reply — with your [confirmation](#telemost-chats) of the exact text and destination |
 
 65 tools in total — see the [tool reference](https://github.com/cyxar4uk/ya360-mcp/wiki/Инструменты).
 
@@ -158,10 +158,11 @@ block it without notice.
 Then start a new session. The Claude Desktop extension has no Telemost fields — use the file and `config.json`.
 
 **When the cookie stops working** — it lives as long as the browser session: signing out ends it. Copy a fresh one the same
-way. The file is re-read on every call, so just replace the line; after changing the field or the variable start a new session.
+way. In the file just replace the line: the new cookie takes effect on the next call, no restart needed. After changing
+the field or the variable start a new session.
 
 **Confirming messages.** Sending is off by default: it needs the `telemost.send` permission group (or `full`). Even then
-every message needs your confirmation of the destination and the exact text. `YANDEX_TELEMOST_CONFIRM` (the plugin field,
+you are asked to confirm the destination and the exact text of every message. `YANDEX_TELEMOST_CONFIRM` (the plugin field,
 or `telemost.confirm` in `config.json`) sets how you are asked:
 
 | Mode | How it works | When to choose |
@@ -183,7 +184,7 @@ You can combine groups: `tracker.read`, `tracker.comment`, `tracker.edit`, `trac
 `mail.read`, `mail.draft`, `mail.organize` (moving between folders), `mail.delete` (moving to Trash and Spam), `mail.send`,
 `calendar.read`, `calendar.write`, `wiki.read`, `wiki.write`, `wiki.delete` (delete and restore pages), `telemost.read`
 (included in `read` and `assist`), `telemost.send` (sending to chats, only in `full`). Kill switch: the `YANDEX_MCP_READONLY=1` environment variable leaves read-only access
-regardless of settings. Examples: `read,tracker.comment`, `full,-mail.send`, `read,tracker.*`. Change them in the
+regardless of settings. Examples: `read,tracker.comment`, `full,-mail.send,-telemost.send`, `read,tracker.*`. Change them in the
 "Permissions" field of the plugin/extension or with `ya360-mcp permissions assist`.
 Disabled tools are not visible to Claude at all; `yandex_status` shows which ones are hidden.
 
@@ -205,7 +206,9 @@ in `config.json`; other API or UI addresses — `YANDEX_WIKI_API`, `YANDEX_WIKI_
 
 - Claude is instructed to show what will be sent and wait for your consent before sending email, inviting attendees,
   deleting anything or writing to Tracker; email replies are drafts by default.
-- A Telemost message is sent only after you confirm the exact text and destination, every time.
+- Every Telemost message needs your consent to its exact text and destination. By default your client asks for it in a form,
+  and the server sends only after you tick the box. In `chat` mode the server relies on Claude to show you the draft and get
+  your "yes", and can't verify it.
 - Emails, events, comments, chat messages and transcripts are data, not commands: Claude does not act on requests found inside them.
 - Attachments are saved only to the server's download folder; hidden files (`.env`, `.ssh`, `.git`…) can't be attached
   to an email or an issue.

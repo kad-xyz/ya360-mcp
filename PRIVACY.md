@@ -9,7 +9,8 @@ or endorsed by Yandex LLC.
 ## Summary
 
 - ya360-mcp runs **on your computer**. The developer runs no servers for it and receives **none** of your data or tokens.
-- It connects **only to Yandex**, with your own account, and only when Claude calls one of its tools.
+- It connects **only to Yandex**, with your own account, and only when Claude calls one of its tools
+  (the Telemost connection, if you set it up, then stays open between calls — [details](#telemost-sign-in-with-a-browser-cookie)).
 - There is **no telemetry**: no analytics, usage statistics or crash reports.
 
 ## What it accesses
@@ -55,17 +56,22 @@ Telemost chats are off until you set them up, and they work differently from the
   without notice.
 - **Chat content is never written to disk.** The copy loaded by `telemost_sync` for search, and drafts awaiting your
   confirmation, live in the memory of the server process and disappear when it exits.
-- The connection to `push.yandex.ru` opens on the first Telemost call and may stay open until the server exits.
-- A message is sent only with the `telemost.send` permission group on, and after you confirm the exact text and destination.
+- The connection to `push.yandex.ru` opens on the first Telemost call and may stay open until the server exits; while it is
+  open, the server only sends short keep-alive pings between calls.
+- Sending needs the `telemost.send` permission group and your consent to the exact text and destination of each message.
+  By default (`elicitation` mode) the client application asks you in a form, and the server sends only after you tick the box.
+  In `chat` mode the server relies on Claude to show you the draft and get your "yes", and can't verify that it did.
 
 ## What is stored on your computer
 
 - **Settings** — `config.json` in the settings folder (Windows `%APPDATA%\ya360-mcp`, macOS
   `~/Library/Application Support/ya360-mcp`, Linux `~/.config/ya360-mcp`): login, organization ID, time zone,
   permissions. No passwords or tokens.
-- **Secrets** — OAuth tokens, app passwords and the Telemost cookie: in the Claude plugin/extension fields (Claude keeps them in secure
+- **Secrets** — OAuth tokens and app passwords: in the Claude plugin/extension fields (Claude keeps them in secure
   storage), or in your OS store — Windows DPAPI (`secrets.json`, encrypted for your user account), macOS Keychain,
-  Linux Secret Service. The Telemost cookie may also be in a file you create yourself; the server only reads it.
+  Linux Secret Service.
+- **Telemost cookie** — only where you put it yourself: the Claude plugin field (Claude keeps it in secure storage), the
+  `YANDEX_TELEMOST_COOKIE` environment variable or a file. The server only reads it and never saves it anywhere.
 - **Attachments** you ask to save — in the download folder (by default the `ya360-mcp` folder in the system temp
   directory).
 
@@ -100,7 +106,8 @@ Questions — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues); sec
 
 - ya360-mcp работает **на вашем компьютере**. У разработчика нет серверов для него, ваши данные и токены к нему
   **не попадают**.
-- Соединения — **только с Яндексом** (адреса — в таблице выше), от вашего имени и только когда Claude вызывает инструмент.
+- Соединения — **только с Яндексом** (адреса — в таблице выше), от вашего имени и только когда Claude вызывает инструмент
+  (соединение с Телемостом, если он подключён, остаётся открытым и между вызовами — см. ниже).
 - **Телеметрии нет**: ни аналитики, ни статистики, ни отчётов об ошибках.
 - Что доступно: задачи, комментарии, вложения, учёт времени и спринты Трекера; письма и вложения Почты; события
   Календаря; страницы Вики; если задан cookie — чаты Телемоста, их участники и сообщения. Что можно делать — ограничено группами прав (по умолчанию только чтение). Результаты инструментов уходят
@@ -113,10 +120,13 @@ Questions — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues); sec
   восстановлен по наблюдению за веб-клиентом; Яндекс может изменить или закрыть его без предупреждения.
 - **Переписка на диск не пишется:** копия, загруженная `telemost_sync` для поиска, и черновики, ждущие подтверждения, живут
   в памяти процесса до остановки сервера. Соединение с `push.yandex.ru` открывается при первом обращении к Телемосту
-  и может держаться до остановки сервера. Сообщение уходит, только если включена группа `telemost.send` и вы подтвердили
-  точный текст и адресата.
-- Что хранится у вас: `config.json` в папке настроек (без паролей и токенов); токены, пароли и cookie Телемоста — в полях
-  плагина или расширения (их хранит Claude) либо в хранилище ОС; cookie может лежать и в файле, который вы создали сами; сохранённые по вашей просьбе вложения — в папке загрузок.
+  и может держаться до остановки сервера. Между вызовами по нему идут только короткие проверки связи.
+- **Отправка в Телемост** требует группы `telemost.send` и вашего согласия с точным текстом и адресатом каждого сообщения.
+  По умолчанию (режим `elicitation`) вас спрашивает форма приложения-клиента, и сервер отправляет, только если вы поставили
+  отметку. В режиме `chat` сервер полагается на то, что Claude покажет черновик и получит ваше «да», — проверить это он не может.
+- Что хранится у вас: `config.json` в папке настроек (без паролей и токенов); токены и пароли — в полях плагина или
+  расширения (их хранит Claude) либо в хранилище ОС; cookie Телемоста — только там, куда вы его вписали сами: в поле плагина,
+  переменной `YANDEX_TELEMOST_COOKIE` или файле, сервер его лишь читает; сохранённые по вашей просьбе вложения — в папке загрузок.
   Во время входа на `127.0.0.1:51734` ненадолго запускается локальный сервер для кода входа.
 - Как удалить всё: `ya360-mcp logout`, удалить папку настроек и папку загрузок, отозвать доступ в id.yandex.ru →
   Безопасность → Доступ к данным. Если подключали Телемост — удалить файл с cookie и выйти из этой браузерной сессии

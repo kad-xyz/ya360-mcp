@@ -55,7 +55,7 @@ const NOTES = {
     'Отправка — в одном из двух режимов: `telemost_send_message` (по умолчанию, согласие спрашивает форма клиента) или пара ' +
     '`telemost_draft_message` и `telemost_confirm_message` (`YANDEX_TELEMOST_CONFIRM=chat`, согласие в переписке).',
 };
-const kind = (t) => (t.annotations?.readOnlyHint ? 'чтение' : t.annotations?.destructiveHint ? (t.name.includes('_delete_') ? 'удаление' : 'изменение') : 'запись');
+const kind = (t) => (t.annotations?.readOnlyHint ? 'чтение' : TOOL_GROUPS[t.name]?.endsWith('.send') ? 'отправка' : t.annotations?.destructiveHint ? (t.name.includes('_delete_') ? 'удаление' : 'изменение') : 'запись');
 // первое предложение; если оно совсем короткое («Поиск задач.») — два
 const firstSentence = (s) => {
   const parts = (s ?? '').split(/(?<=[.!?])\s/);

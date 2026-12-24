@@ -63,7 +63,7 @@
     "permissions": {
       "type": "string",
       "title": "Права",
-      "description": "read — только чтение; assist — ещё комментарии, черновики, раскладка почты; full — всё. Можно группы: read,tracker.comment или full,-mail.send.",
+      "description": "read — только чтение; assist — ещё комментарии, черновики, раскладка почты; full — всё. Можно группы: read,tracker.comment или full,-mail.send,-telemost.send.",
       "default": "read",
       "required": false
     },

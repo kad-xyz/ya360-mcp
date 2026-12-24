@@ -463,7 +463,7 @@ async function permissions(spec) {
     for (const [p, v] of Object.entries(PRESETS)) say(`  ${p.padEnd(7)} ${v.title}`);
     say('\nГруппы:');
     for (const [g, d] of Object.entries(GROUPS)) say(`  ${g.padEnd(16)} ${d}`);
-    say('\nИзменить: ya360-mcp permissions assist   ·   read,tracker.comment   ·   full,-mail.send');
+    say('\nИзменить: ya360-mcp permissions assist   ·   read,tracker.comment   ·   full,-mail.send,-telemost.send');
     return 0;
   }
   parsePermissions(spec); // проверка до записи
