@@ -16,6 +16,11 @@ export const GROUPS = {
   'mail.send': 'Почта: отправка писем',
   'calendar.read': 'Календарь: календари и события',
   'calendar.write': 'Календарь: создание, правка и удаление событий',
+  'wiki.read': 'Вики: чтение и поиск страниц',
+  'wiki.write': 'Вики: создание, дописывание и правка страниц',
+  'wiki.delete': 'Вики: удаление и восстановление страниц',
+  'telemost.read': 'Телемост: чаты, сообщения, поиск',
+  'telemost.send': 'Телемост: отправка сообщений в чаты',
 };
 
 const T = (group, names) => Object.fromEntries(names.map((n) => [n, group]));
@@ -42,16 +47,24 @@ export const TOOL_GROUPS = {
   ...T('mail.send', ['mail_send']),
   ...T('calendar.read', ['calendar_list_calendars', 'calendar_list_events']),
   ...T('calendar.write', ['calendar_create_event', 'calendar_update_event', 'calendar_delete_event']),
+  ...T('wiki.read', ['wiki_get_page', 'wiki_list_pages', 'wiki_search']),
+  ...T('wiki.write', ['wiki_create_page', 'wiki_append_to_page', 'wiki_update_page']),
+  ...T('wiki.delete', ['wiki_delete_page', 'wiki_restore_page']),
+  ...T('telemost.read', [
+    'telemost_whoami', 'telemost_list_chats', 'telemost_get_chat', 'telemost_get_messages', 'telemost_get_thread',
+    'telemost_search_messages', 'telemost_get_users', 'telemost_sync', 'telemost_search_synced',
+  ]),
+  ...T('telemost.send', ['telemost_send_message', 'telemost_draft_message', 'telemost_confirm_message']),
 };
 
-const READ = ['tracker.read', 'mail.read', 'calendar.read'];
+const READ = ['tracker.read', 'mail.read', 'calendar.read', 'wiki.read', 'telemost.read'];
 export const PRESETS = {
   read: { title: 'только чтение', groups: READ },
   assist: {
     title: 'помощник: чтение, комментарии, черновики, раскладка почты — ничего не отправляет и не удаляет',
     groups: [...READ, 'tracker.comment', 'mail.draft', 'mail.organize'],
   },
-  full: { title: 'всё, включая отправку писем и удаление', groups: Object.keys(GROUPS) },
+  full: { title: 'всё, включая отправку писем, сообщений в чаты и удаление', groups: Object.keys(GROUPS) },
 };
 
 /**
@@ -80,11 +93,13 @@ export function parsePermissions(spec) {
 
 /**
  * Обёртка над сервером MCP: регистрирует только разрешённые инструменты.
- * Возвращает объект с registerTool и списком пропущенных — для yandex_status.
+ * Возвращает объект с registerTool, списком пропущенных — для yandex_status — и самим сервером (server):
+ * через него инструмент задаёт вопрос пользователю.
  */
 export function gate(server, allowed) {
   const skipped = [];
   return {
+    server,
     skipped,
     registerTool(name, config, cb) {
       if (!(name in TOOL_GROUPS)) throw new Error(`инструмент ${name} не отнесён ни к одной группе прав (src/permissions.mjs)`);

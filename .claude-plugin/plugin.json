@@ -1,13 +1,13 @@
 {
   "name": "ya360",
-  "version": "0.2.2",
-  "description": "Unofficial Yandex 360 plugin: Tracker issues, sprints and time tracking, Mail search and drafts, Calendar events, plus ready-made workflows (standup, meeting follow-up, weekly report). Runs locally; read-only by default.",
+  "version": "0.3.0",
+  "description": "Unofficial Yandex 360 plugin: Tracker issues, sprints and time tracking, Mail search and drafts, Calendar events, Wiki pages, Telemost chats, plus ready-made workflows (standup, meeting follow-up, weekly report). Runs locally; read-only by default.",
   "author": {
     "name": "Ilia Mel",
     "url": "https://github.com/cyxar4uk"
   },
-  "homepage": "https://github.com/cyxar4uk/ya360-mcp",
-  "repository": "https://github.com/cyxar4uk/ya360-mcp",
+  "homepage": "https://github.com/kad-xyz/ya360-mcp",
+  "repository": "https://github.com/kad-xyz/ya360-mcp",
   "license": "MIT",
   "keywords": [
     "yandex",
@@ -17,7 +17,9 @@
     "calendar",
     "caldav",
     "imap",
-    "mcp"
+    "mcp",
+    "wiki",
+    "telemost"
   ],
   "mcpServers": {
     "ya360": {
@@ -36,6 +38,9 @@
         "YANDEX_TRACKER_CLOUD_ORG_ID": "${user_config.tracker_cloud_org_id}",
         "YANDEX_TRACKER_QUEUE": "${user_config.tracker_queue}",
         "YANDEX_TRACKER_BOARD": "${user_config.tracker_board}",
+        "YANDEX_TELEMOST_COOKIE": "${user_config.telemost_cookie}",
+        "YANDEX_TELEMOST_COOKIE_FILE": "${user_config.telemost_cookie_file}",
+        "YANDEX_TELEMOST_CONFIRM": "${user_config.telemost_confirm}",
         "YA360_PROMPTS": "off"
       }
     }
@@ -56,7 +61,7 @@
     "permissions": {
       "type": "string",
       "title": "Права",
-      "description": "read — только чтение; assist — ещё комментарии, черновики, раскладка почты; full — всё. Можно группы: read,tracker.comment или full,-mail.send. Пусто — только чтение.",
+      "description": "read — только чтение; assist — ещё комментарии, черновики, раскладка почты; full — всё. Можно группы: read,tracker.comment или full,-mail.send,-telemost.send. Пусто — только чтение.",
       "default": ""
     },
     "mail_app_password": {
@@ -102,6 +107,25 @@
       "type": "string",
       "title": "Доска для спринтов по умолчанию",
       "description": "id или название доски. Необязательно.",
+      "default": ""
+    },
+    "telemost_cookie": {
+      "type": "string",
+      "title": "Cookie Телемоста",
+      "description": "Заголовок Cookie запроса к messenger.360.yandex.ru из браузера, целиком (как взять — в README). Это доступ ко всему аккаунту Яндекса. Пусто — Телемост не подключается.",
+      "default": "",
+      "sensitive": true
+    },
+    "telemost_cookie_file": {
+      "type": "string",
+      "title": "Файл с cookie Телемоста",
+      "description": "Вместо поля выше: путь к файлу со строкой YANDEX_TELEMOST_COOKIE=…, доступному только вам (chmod 600). Главнее поля; новый cookie в файле действует со следующего обращения, без перезапуска. Необязательно.",
+      "default": ""
+    },
+    "telemost_confirm": {
+      "type": "string",
+      "title": "Подтверждение отправки в Телемост",
+      "description": "elicitation — форма в самом клиенте; chat — черновик и ваше «да» в переписке, если клиент форм не показывает. Пусто — elicitation.",
       "default": ""
     }
   }

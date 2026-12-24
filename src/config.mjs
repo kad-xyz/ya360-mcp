@@ -6,7 +6,7 @@
  * Значения секретов наружу не выдаются никогда: status() показывает только, есть ли они и откуда.
  */
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { accessSync, constants, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
@@ -18,7 +18,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DAY = 24 * 3600 * 1000;
 
 /** Имена секретов в хранилище; полный ключ — `<аккаунт>:<имя>`. */
-export const SECRETS = ['tracker.token', 'mail.password', 'calendar.password', 'oauth.clientSecret', 'oauth.tokens'];
+export const SECRETS = ['tracker.token', 'mail.password', 'calendar.password', 'oauth.clientSecret', 'oauth.tokens', 'telemost.cookie'];
 
 export function loadEnvFile(path) {
   if (!path || !existsSync(path)) return null;
@@ -40,6 +40,54 @@ export function loadEnvFile(path) {
   }
   return out;
 }
+
+const COOKIE_FILE = 'YANDEX_TELEMOST_COOKIE_FILE (telemost.cookieFile)';
+const unreadable = (code) =>
+  code === 'ENOENT'
+    ? `файл cookie Телемоста не найден — проверь путь в ${COOKIE_FILE}`
+    : `файл cookie Телемоста не читается (${code}) — проверь ${COOKIE_FILE}`;
+
+/**
+ * Что не так с файлом cookie; null — его можно читать. Само содержимое не читается.
+ * Пути в тексте нет: в поле пути по ошибке могли вставить сам cookie.
+ */
+function cookieFileProblem(path) {
+  try {
+    const stat = statSync(path);
+    if (stat.isDirectory()) return unreadable('EISDIR');
+    if (process.platform !== 'win32' && stat.mode & 0o077) {
+      return `файл cookie Телемоста из ${COOKIE_FILE} открыт другим пользователям — chmod 600 <файл>`;
+    }
+    accessSync(path, constants.R_OK);
+    return null;
+  } catch (err) {
+    return unreadable(err.code ?? err.name);
+  }
+}
+
+/**
+ * Cookie Телемоста из файла: строка YANDEX_TELEMOST_COOKIE=… или TELEMOST_COOKIE=…, в кавычках или без; нет её — ''.
+ * Не loadEnvFile: в cookie бывают и кавычки, и « #», значение нужно целиком.
+ */
+export function readCookieFile(path) {
+  const problem = cookieFileProblem(path);
+  if (problem) throw new Error(problem);
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    throw new Error(unreadable(err.code ?? err.name));
+  }
+  const values = {};
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const m = /^\s*(YANDEX_TELEMOST_COOKIE|TELEMOST_COOKIE)\s*=(.*)$/.exec(line);
+    if (m) values[m[1]] = unquote(m[2]);
+  }
+  return values.YANDEX_TELEMOST_COOKIE || values.TELEMOST_COOKIE || '';
+}
+
+/** Значение в кавычках — до последней такой же кавычки, хвост («  # пояснение») отбрасывается; без кавычек — как есть. */
+const unquote = (value) => value.trim().replace(/^(['"])(.*)\1(\s+#.*)?$/, '$2').trim();
 
 /** Папка настроек: YANDEX_MCP_HOME или стандартное место для ОС. */
 export function homeDir(env = process.env, platform = process.platform) {
@@ -100,6 +148,7 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
     'calendar.password': get('YANDEX_CALENDAR_APP_PASSWORD'),
     'oauth.clientSecret': get('YANDEX_OAUTH_CLIENT_SECRET'),
     'oauth.tokens': '',
+    'telemost.cookie': unquote(get('YANDEX_TELEMOST_COOKIE')),
   };
 
   const store = settings ? secretStore(home) : null;
@@ -202,6 +251,14 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
   };
   tracker.authorization = async () => `OAuth ${tracker.auth === 'oauth' ? await oauthToken() : tracker.token}`;
 
+  // Вики ходит с входом и организацией Трекера
+  const wiki = {
+    enabled: svc('wiki').enabled !== false,
+    auth: tracker.auth,
+    api: get('YANDEX_WIKI_API') || 'https://api.wiki.yandex.net/v1',
+    ui: get('YANDEX_WIKI_UI') || 'https://wiki.yandex.ru',
+  };
+
   const mail = {
     enabled: svc('mail').enabled !== false,
     auth: svc('mail').auth || (oauth.staticToken && !secret('mail.password') ? 'oauth' : 'app-password'),
@@ -230,6 +287,29 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
       ? { type: 'oauth', username: calendar.user, token: await oauthToken() }
       : { type: 'password', username: calendar.user, password: calendar.password };
 
+  // Телемост: вход по cookie браузерной сессии. Файл главнее: его правят, не перезапуская сервер
+  const cookieFile = get('YANDEX_TELEMOST_COOKIE_FILE') || String(svc('telemost').cookieFile ?? '');
+  const confirm = get('YANDEX_TELEMOST_CONFIRM') || svc('telemost').confirm || 'elicitation';
+  const confirmKnown = ['elicitation', 'chat'].includes(confirm);
+  if (!confirmKnown) problems.push('YANDEX_TELEMOST_CONFIRM (telemost.confirm): нужно elicitation или chat — действует elicitation');
+  const telemost = {
+    enabled: svc('telemost').enabled !== false,
+    auth: 'cookie',
+    confirm: confirmKnown ? confirm : 'elicitation',
+    cookieFile: cookieFile && resolve(ROOT, cookieFile.replace(/^~(?=$|[\\/])/, () => homedir())),
+  };
+  /** Cookie на момент вызова; значение в текст ошибки не попадает. */
+  telemost.cookie = async () => {
+    const cookie = telemost.cookieFile ? readCookieFile(telemost.cookieFile) : secret('telemost.cookie');
+    if (!cookie.includes('Session_id=')) {
+      throw new Error(
+        'в cookie Телемоста нет Session_id — скопируй заголовок Cookie запроса к messenger.360.yandex.ru целиком ' +
+        `в YANDEX_TELEMOST_COOKIE или в файл из ${COOKIE_FILE}`,
+      );
+    }
+    return cookie;
+  };
+
   const config = {
     home,
     source: settings ? 'config.json' : legacy ? '.env рядом с кодом' : 'переменные окружения',
@@ -240,6 +320,8 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
     tracker,
     mail,
     calendar,
+    wiki,
+    telemost,
     oauth,
     oauthToken,
     store,
@@ -247,14 +329,25 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
 
   const needOauth = (what) => (oauthReady() ? [] : [`вход через Яндекс для ${what} (ya360-mcp login)`]);
 
+  /** Вход и организация Трекера — они же нужны Вики. */
+  const trackerAccess = () => {
+    const out = [];
+    if (tracker.auth === 'oauth') out.push(...needOauth('Трекера'));
+    else if (!tracker.token) out.push('токен Трекера (YANDEX_TRACKER_TOKEN или ya360-mcp setup)');
+    if (!tracker.orgId && !tracker.cloudOrgId) out.push('ID организации: YANDEX_TRACKER_ORG_ID (Яндекс 360) или YANDEX_TRACKER_CLOUD_ORG_ID (Yandex Cloud)');
+    return out;
+  };
+
   /** Чего не хватает сервису; пустой массив — сервис готов. */
   config.missing = (service) => {
     const out = [];
-    if (service === 'tracker') {
-      if (!tracker.enabled) return ['выключен в настройках'];
-      if (tracker.auth === 'oauth') out.push(...needOauth('Трекера'));
-      else if (!tracker.token) out.push('токен Трекера (YANDEX_TRACKER_TOKEN или ya360-mcp setup)');
-      if (!tracker.orgId && !tracker.cloudOrgId) out.push('ID организации: YANDEX_TRACKER_ORG_ID (Яндекс 360) или YANDEX_TRACKER_CLOUD_ORG_ID (Yandex Cloud)');
+    if (service === 'tracker') return tracker.enabled ? trackerAccess() : ['выключен в настройках'];
+    if (service === 'wiki') return wiki.enabled ? trackerAccess() : ['выключен в настройках'];
+    if (service === 'telemost') {
+      if (!telemost.enabled) return ['выключен в настройках'];
+      return telemost.cookieFile || secret('telemost.cookie')
+        ? []
+        : ['cookie сессии Телемоста (YANDEX_TELEMOST_COOKIE или YANDEX_TELEMOST_COOKIE_FILE)'];
     }
     for (const [name, c, label] of [['mail', mail, 'Почты'], ['calendar', calendar, 'Календаря']]) {
       if (service !== name) continue;
@@ -280,7 +373,8 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
       return { enabled: m.length === 0, missing: m, ...extra };
     };
     const daysLeft = config.oauthDaysLeft();
-    const reminders = [];
+    const cookieProblem = telemost.enabled && telemost.cookieFile ? cookieFileProblem(telemost.cookieFile) : null;
+    const reminders = cookieProblem ? [cookieProblem] : [];
     if (daysLeft !== null && daysLeft < 14) {
       reminders.push(
         daysLeft < 0
@@ -304,6 +398,8 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
       }),
       mail: svcStatus('mail', { login: mail.user || null, auth: mail.auth, credentialFrom: mail.auth === 'oauth' ? null : secretSource('mail.password') }),
       calendar: svcStatus('calendar', { login: calendar.user || null, auth: calendar.auth, credentialFrom: calendar.auth === 'oauth' ? null : secretSource('calendar.password') }),
+      wiki: svcStatus('wiki', { auth: wiki.auth }),
+      telemost: svcStatus('telemost', { confirm: telemost.confirm, credentialFrom: telemost.cookieFile ? 'файл' : secretSource('telemost.cookie') }),
       oauth: {
         app: !oauth.clientId ? null : oauth.clientId === SHARED_CLIENT_ID ? 'общее приложение ya360-mcp' : 'своё приложение',
         loggedIn: oauthReady(),
