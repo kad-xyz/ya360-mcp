@@ -13,15 +13,16 @@
         "url": "https://github.com/cyxar4uk/ya360-mcp.git",
         "ref": "plugin"
       },
-      "description": "Яндекс Трекер, Почта, Календарь и Вики: задачи, спринты, письма, события, страницы вики. Неофициальный.",
-      "version": "0.2.2",
+      "description": "Яндекс Трекер, Почта, Календарь, Вики и Телемост: задачи, спринты, письма, события, страницы вики, чаты. Неофициальный.",
+      "version": "0.3.0",
       "category": "productivity",
       "tags": [
         "yandex",
         "tracker",
         "mail",
         "calendar",
-        "wiki"
+        "wiki",
+        "telemost"
       ]
     }
   ]

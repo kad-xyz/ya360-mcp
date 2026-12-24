@@ -31,7 +31,7 @@ const config = loadConfig();
 const registered = new Map(); // сервис → способ входа, с которым он подключён
 
 const server = new McpServer(
-  { name: 'ya360', version: '0.2.2' },
+  { name: 'ya360', version: '0.3.0' },
   {
     instructions:
       'Инструменты Яндекс 360: Трекер (tracker_*), Почта (mail_*), Календарь (calendar_*), Вики (wiki_*), Телемост (telemost_*). ' +

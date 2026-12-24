@@ -13,6 +13,7 @@ import { TOOL_GROUPS, GROUPS } from '../src/permissions.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 // все сервисы и все права — чтобы сервер показал все инструменты; настоящие ключи не нужны и не используются
+// (cookie Телемоста выдуман: при подключении сервис к сети не обращается)
 const env = {
   ...process.env,
   YANDEX_MCP_HOME: join(root, 'build', 'wiki-home'),
@@ -22,21 +23,38 @@ const env = {
   YANDEX_CALENDAR_APP_PASSWORD: 'x',
   YANDEX_TRACKER_TOKEN: 'x',
   YANDEX_TRACKER_ORG_ID: '1',
+  YANDEX_TELEMOST_COOKIE: 'Session_id=3:1|42.0; yandexuid=7',
   YANDEX_MCP_DOWNLOAD_DIR: '<папка загрузок>', // в описаниях — не ваш локальный путь
 };
-const client = new Client({ name: 'wiki', version: '0' });
-await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'src', 'index.mjs')], env, stderr: 'ignore' }));
-const { tools } = await client.listTools();
-const { prompts } = await client.listPrompts();
-await client.close();
+/** Инструменты и сценарии сервера; confirm — способ подтверждения отправки в Телемост. */
+async function ask(confirm) {
+  const client = new Client({ name: 'wiki', version: '0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [join(root, 'src', 'index.mjs')], env: { ...env, YANDEX_TELEMOST_CONFIRM: confirm }, stderr: 'ignore',
+  }));
+  const { tools } = await client.listTools();
+  const { prompts } = await client.listPrompts();
+  await client.close();
+  return { tools, prompts };
+}
+// отправка в Телемост в каждом режиме — своими инструментами, на странице нужны все
+const { tools, prompts } = await ask('elicitation');
+const known = new Set(tools.map((t) => t.name));
+tools.push(...(await ask('chat')).tools.filter((t) => !known.has(t.name)));
 
 const SECTIONS = [
   ['Трекер', (n) => n.startsWith('tracker_')],
   ['Почта', (n) => n.startsWith('mail_')],
   ['Календарь', (n) => n.startsWith('calendar_')],
   ['Вики', (n) => n.startsWith('wiki_')],
+  ['Телемост', (n) => n.startsWith('telemost_')],
   ['Служебные', (n) => n.startsWith('yandex_')],
 ];
+const NOTES = {
+  Телемост:
+    'Отправка — в одном из двух режимов: `telemost_send_message` (по умолчанию, согласие спрашивает форма клиента) или пара ' +
+    '`telemost_draft_message` и `telemost_confirm_message` (`YANDEX_TELEMOST_CONFIRM=chat`, согласие в переписке).',
+};
 const kind = (t) => (t.annotations?.readOnlyHint ? 'чтение' : t.annotations?.destructiveHint ? (t.name.includes('_delete_') ? 'удаление' : 'изменение') : 'запись');
 // первое предложение; если оно совсем короткое («Поиск задач.») — два
 const firstSentence = (s) => {
@@ -53,7 +71,7 @@ let md = `# Инструменты
 `;
 for (const [title, match] of SECTIONS) {
   const list = tools.filter((t) => match(t.name));
-  md += `## ${title}\n\n| Инструмент | Группа прав | Вид | Что делает |\n|---|---|---|---|\n`;
+  md += `## ${title}\n\n${NOTES[title] ? `${NOTES[title]}\n\n` : ''}| Инструмент | Группа прав | Вид | Что делает |\n|---|---|---|---|\n`;
   for (const t of list) md += `| \`${t.name}\` | ${TOOL_GROUPS[t.name] ? `\`${TOOL_GROUPS[t.name]}\`` : 'всегда'} | ${kind(t)} | ${firstSentence(t.description)} |\n`;
   md += '\n';
 }
