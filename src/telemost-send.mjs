@@ -16,8 +16,12 @@ export const CONFIRM_TTL = 10 * 60 * 1000;
 /** Чужой текст одной строкой: он не должен выдать себя за другую строку подтверждения. */
 export const oneLine = (value) => value.replace(/[\p{C}\p{Z}]+/gu, ' ').trim();
 
-/** Символ, которого не видно: он мог бы нести незамеченное содержимое или перерисовать вопрос. */
-export const hidden = (char) => !'\n\t'.includes(char) && /[\p{C}\p{Zl}\p{Zp}\p{Variation_Selector}]/u.test(char);
+/**
+ * Символ, которого не видно: он мог бы нести незамеченное содержимое или перерисовать вопрос.
+ * Селекторы вариаций входят в Default_Ignorable_Code_Point; U+2800 — пустая клетка Брайля, формально видимый знак.
+ */
+export const hidden = (char) =>
+  !'\n\t'.includes(char) && /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u.test(char);
 
 const SCRIPTS = [/\p{Script=Latin}/u, /\p{Script=Cyrillic}/u, /\p{Script=Greek}/u];
 
@@ -65,6 +69,12 @@ function nameWarnings(chat, chats) {
   return warnings;
 }
 
+/** Момент из параметра. Пустой — ошибка, а не «не задан»: иначе ответ в тред молча ушёл бы в сам чат. */
+function moment(name, value) {
+  if (!value) throw new Error(`${name} пуст: укажи ts_mcs сообщения или не передавай этот параметр`);
+  return toMcs(value);
+}
+
 /**
  * Куда уйдёт сообщение: свой чат, тред под сообщением threadOf или свой тред по его id. Всё остальное — ошибка.
  * chats — чаты пользователя (chatView), chatPage(chatId, beforeMcs, limit) — страница сообщений.
@@ -79,9 +89,9 @@ export async function sendTarget({ chatId, threadOf, replyTo }, { chats, chatPag
   let owner = chats.find((c) => c.chat_id === chatId);
   let parentTs = null;
   if (owner) {
-    if (threadOf) parentTs = toMcs(threadOf);
+    if (threadOf !== undefined) parentTs = moment('thread_of', threadOf);
   } else {
-    owner = threadOf ? undefined : threadOwner(chatId, chats);
+    owner = threadOf === undefined ? threadOwner(chatId, chats) : undefined;
     if (!owner) throw new Error('chat_id — это твой чат из telemost_list_chats или, без thread_of, тред твоего чата');
     parentTs = threadParentTs(chatId);
   }
@@ -93,7 +103,7 @@ export async function sendTarget({ chatId, threadOf, replyTo }, { chats, chatPag
     where: chatLabel(owner, !!parent),
     warnings: nameWarnings(owner, chats),
     parent,
-    reply: replyTo ? await messageAt(target, toMcs(replyTo)) : null,
+    reply: replyTo === undefined ? null : await messageAt(target, moment('reply_to', replyTo)),
   };
 }
 
@@ -137,6 +147,7 @@ export function plainMessage({ chatId, reply }, text) {
 export function createDrafts(now) {
   const drafts = new Map();
   return {
+    size: () => drafts.size,
     /** Запоминает { target, text } и возвращает id. */
     add(draft) {
       for (const [id, { expiresAt }] of drafts) if (expiresAt <= now()) drafts.delete(id);

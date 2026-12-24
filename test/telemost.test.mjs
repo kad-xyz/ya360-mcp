@@ -17,7 +17,7 @@ import { loadConfig, readCookieFile, writeSettings, SECRETS } from '../src/confi
 import { gate, parsePermissions } from '../src/permissions.mjs';
 import { createStore } from '../src/telemost-store.mjs';
 import { registerTelemost } from '../src/telemost.mjs';
-import { excerpt, hidden, lookAlike, mixedScript, oneLine } from '../src/telemost-send.mjs';
+import { createDrafts, excerpt, hidden, lookAlike, mixedScript, oneLine } from '../src/telemost-send.mjs';
 
 const TZ = 'Europe/Moscow';
 const TS = 1789984400000000; // 2026-09-21T12:53:20+03:00
@@ -680,7 +680,7 @@ function historyOf(chats) {
  * Аргументы проходят через схему инструмента, как у настоящего сервера.
  * client — сторона клиента MCP: { capabilities, elicit(params, options) }, clock.ms — текущее время.
  */
-function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confirm = 'elicitation', client = {}, clock = { ms: TS / 1000 } } = {}) {
+function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confirm = 'elicitation', client = {}, clock = { ms: TS / 1000 }, drafts } = {}) {
   const registered = {};
   const requests = [];
   const { sockets, connect } = fakeConnect({ history: historyOf(chats), ...answers });
@@ -694,10 +694,10 @@ function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confi
     server: { getClientCapabilities: () => client.capabilities, elicitInput: async (...args) => client.elicit(...args) },
   }, parsePermissions(permissions));
   const config = { tz: TZ, telemost: { confirm, cookie: async () => COOKIE } };
-  registerTelemost(server, config, { fetch, connect, now: () => clock.ms });
-  const call = async (name, args = {}) => {
+  registerTelemost(server, config, { fetch, connect, now: () => clock.ms, drafts });
+  const call = async (name, args = {}, signal = new AbortController().signal) => {
     const { inputSchema, cb } = registered[name];
-    const res = await cb(z.object(inputSchema).parse(args));
+    const res = await cb(z.object(inputSchema).parse(args), { signal });
     const text = res.content[0].text;
     return res.isError ? { error: text } : JSON.parse(text);
   };
@@ -916,19 +916,19 @@ function sendTools({ answer = { action: 'accept', content: { send: true } }, cap
     answers: { push: push ?? (() => ({ Status: 1, MessageInfo: { TimestampMcs: PARENT_TS + 1_000_000 } })) },
     ...options,
   });
-  return { ...t, asked, postedBefore, posted, send: (args) => t.call('telemost_send_message', args) };
+  return { ...t, asked, postedBefore, posted, send: (args, signal) => t.call('telemost_send_message', args, signal) };
 }
 
 const chatMode = (options) => sendTools({ confirm: 'chat', capabilities: {}, ...options });
 const DECLINED = { sent: false, reason: 'пользователь не подтвердил' };
 
 test('телемост: отправка — клиент без elicitation не отправляет', async () => {
-  for (const capabilities of [undefined, {}, { sampling: {} }]) {
+  for (const capabilities of [undefined, {}, { sampling: {} }, { elicitation: { url: {} } }]) {
     const t = sendTools({ capabilities: capabilities ?? null });
     const { error } = await t.send({ chat_id: GROUP, text: 'привет' });
     assert.match(error, /ничего не отправлено/);
     assert.match(error, /YANDEX_TELEMOST_CONFIRM=chat/);
-    assert.deepEqual([t.asked, t.posted()], [[], []]);
+    assert.deepEqual([t.asked, t.posted(), t.sockets.length], [[], [], 0]);
   }
 });
 
@@ -983,25 +983,99 @@ test('телемост: отправка — подтверждённое ухо
   assert.deepEqual(rest, []);
 });
 
-test('телемост: отправка — вопрос и ответ проходят через настоящий сервер MCP', async () => {
+/** Настоящие сервер и клиент MCP в памяти; onForm(extra) — ответ пользователя, posted() — сколько сообщений ушло. */
+async function realServer(t, onForm) {
   const { sockets, connect } = fakeConnect({
     history: historyOf(sendChats()), push: () => ({ Status: 1, MessageInfo: { TimestampMcs: PARENT_TS } }),
   });
   const mcp = new McpServer({ name: 'test', version: '0' });
   const config = { tz: TZ, telemost: { confirm: 'elicitation', cookie: async () => COOKIE } };
   registerTelemost(gate(mcp, parsePermissions('telemost.send')), config, { connect });
+  // пустое elicitation — так клиенты старых версий объявляют поддержку форм
   const client = new Client({ name: 'test', version: '0' }, { capabilities: { elicitation: {} } });
-  const answers = [{ action: 'decline' }, { action: 'accept', content: { send: false } }, { action: 'accept', content: { send: true } }];
-  client.setRequestHandler(ElicitRequestSchema, () => answers.shift());
+  client.setRequestHandler(ElicitRequestSchema, (_request, extra) => onForm(extra));
   const [near, far] = InMemoryTransport.createLinkedPair();
   await Promise.all([mcp.connect(far), client.connect(near)]);
+  t.after(() => client.close());
+  const send = async (options) => {
+    const res = await client.callTool({ name: 'telemost_send_message', arguments: { chat_id: GROUP, text: 'ок' } }, undefined, options);
+    return JSON.parse(res.content[0].text);
+  };
+  return { send, posted: () => sockets.flatMap(pushes).length };
+}
+
+const YES = { action: 'accept', content: { send: true } };
+
+test('телемост: отправка — вопрос и ответ проходят через настоящий сервер MCP', async (t) => {
+  const answers = [{ action: 'decline' }, { action: 'accept', content: { send: false } }, YES];
+  const { send, posted } = await realServer(t, () => answers.shift());
   const sent = [];
-  while (answers.length) {
-    const res = await client.callTool({ name: 'telemost_send_message', arguments: { chat_id: GROUP, text: 'ок' } });
-    sent.push([JSON.parse(res.content[0].text).sent, pushes(sockets[0]).length]);
-  }
-  await client.close();
+  while (answers.length) sent.push([(await send()).sent, posted()]);
   assert.deepEqual(sent, [[false, 0], [false, 0], [true, 1]]);
+});
+
+/** Вызов, отменённый клиентом при открытой форме; accept() — согласие, пришедшее уже после отмены. */
+async function cancelledCall(t) {
+  const forms = [];
+  let warmUp = true;
+  const server = await realServer(t, (extra) => {
+    if (warmUp) return { action: 'decline' };
+    return new Promise((resolve) => forms.push({ extra, accept: () => resolve(YES) }));
+  });
+  // клиент на SDK 1.30.1 пропускает отмену запроса с id 0, а это самый первый вопрос сервера
+  await server.send();
+  warmUp = false;
+  const call = new AbortController();
+  const failed = assert.rejects(server.send({ signal: call.signal }));
+  while (!forms.length) await tick();
+  call.abort('отмена');
+  await failed;
+  await sleep(10);
+  return { ...server, forms };
+}
+
+test('телемост: отправка — отмена вызова отзывает форму, позднее согласие ничего не отправляет', async (t) => {
+  const { forms, posted } = await cancelledCall(t);
+  assert.equal(forms[0].extra.signal.aborted, true, 'форма отозвана у клиента');
+  forms[0].accept();
+  await sleep(20);
+  assert.equal(posted(), 0);
+});
+
+test('телемост: отправка — повтор после отменённого вызова уходит ровно один раз', async (t) => {
+  const { forms, send, posted } = await cancelledCall(t);
+  const retry = send();
+  while (forms.length < 2) await tick();
+  for (const form of forms) form.accept();
+  assert.equal((await retry).sent, true);
+  await sleep(20);
+  assert.equal(posted(), 1);
+});
+
+test('телемост: отправка — отмена одновременно с согласием ничего не отправляет', async () => {
+  const call = new AbortController();
+  const t = sendTools({ answer: () => { call.abort(); return YES; } });
+  assert.match((await t.send({ chat_id: GROUP, text: 'ок' }, call.signal)).error, /отменён.*не отправлено/);
+  assert.equal(t.asked[0].options.signal, call.signal);
+  assert.deepEqual(t.posted(), []);
+});
+
+test('телемост: отмена во время подключения — сообщение не уходит', async () => {
+  const { telemost, sockets } = setup({ answers: { push: () => ({ Status: 1 }) } });
+  const call = new AbortController();
+  const pending = telemost.push(PLAIN, { signal: call.signal });
+  call.abort();
+  await assert.rejects(pending, /отменён.*не отправлено/);
+  assert.equal(pushes(sockets[0]).length, 0);
+});
+
+test('телемост: отменённое подтверждение не отправляет и не тратит черновик', async () => {
+  const t = chatMode();
+  const { draft_id } = await t.call('telemost_draft_message', { chat_id: GROUP, text: 'ок' });
+  assert.match((await t.call('telemost_confirm_message', { draft_id }, AbortSignal.abort())).error, /отменён.*не отправлено/);
+  assert.deepEqual(t.posted(), []);
+  assert.equal((await t.call('telemost_confirm_message', { draft_id })).sent, true);
+  assert.equal(t.posted().length, 1);
 });
 
 test('телемост: отправка — thread_of ведёт в тред сообщения', async () => {
@@ -1050,7 +1124,13 @@ const REFUSED = [
   [{ chat_id: '100/0/group_123', text: 'привет' }, /нет сообщения 123/],
   [{ chat_id: '100/0/group_abc', text: 'привет' }, /не id треда/],
   [{ chat_id: '100/0/group_١٧٩٠٠٠٠٠٠٠٠٠٠٠٠٠', text: 'привет' }, /не id треда/],
-  [{ chat_id: GROUP, text: '  ' }, /пуст/],
+  [{ chat_id: GROUP, text: 'привет', thread_of: 0 }, /thread_of/],
+  [{ chat_id: GROUP, text: 'привет', thread_of: '' }, /thread_of/],
+  [{ chat_id: GROUP, text: 'привет', thread_of: '0' }, /нет сообщения 0/],
+  [{ chat_id: RELEASE_THREAD, text: 'привет', thread_of: '' }, /chat_id/],
+  [{ chat_id: GROUP, text: 'привет', reply_to: 0 }, /reply_to/],
+  [{ chat_id: GROUP, text: 'привет', reply_to: '' }, /reply_to/],
+  [{ chat_id: GROUP, text: '  ' }, /текст сообщения пуст/],
   [{ chat_id: GROUP, text: '' }, /пуст/],
   [{ chat_id: GROUP, text: 'я'.repeat(6001) }, /6000/],
 ];
@@ -1084,7 +1164,7 @@ test('телемост: отправка — название чата не по
 });
 
 test('телемост: отправка — невидимые символы: отказ с перечнем до вопроса', async () => {
-  const codes = [0x200b, 0xe0041, 0xfe0f, 0x202e, 0x1b, 0x0d, 0x2028, 0x200e, 0x0000];
+  const codes = [0x200b, 0xe0041, 0xfe0f, 0x202e, 0x1b, 0x0d, 0x2028, 0x200e, 0x0000, 0x200d, 0x3164, 0x034f, 0x2800];
   for (const code of codes) {
     const t = sendTools();
     const { error } = await t.send({ chat_id: GROUP, text: `ок${String.fromCodePoint(code)}фейк` });
@@ -1187,16 +1267,32 @@ test('телемост: неизвестный и просроченный че�
 
 test('телемост: текст и адресат проверяются до создания черновика', async () => {
   for (const [args, reason] of [...REFUSED, [{ chat_id: GROUP, text: 'ок\u200b' }, /U\+200B/]]) {
-    const t = chatMode();
+    const drafts = createDrafts(Date.now);
+    const t = chatMode({ drafts });
     const res = await t.call('telemost_draft_message', args);
     assert.match(res.error, reason);
-    assert.deepEqual(t.posted(), []);
+    assert.deepEqual([drafts.size(), t.posted()], [0, []]);
   }
+});
+
+test('телемост: новый черновик вытесняет просроченные', () => {
+  let ms = 0;
+  const drafts = createDrafts(() => ms);
+  drafts.add({ text: 'первый' });
+  ms = 1;
+  const second = drafts.add({ text: 'второй' });
+  assert.equal(drafts.size(), 2);
+  ms = 600_000;
+  drafts.add({ text: 'третий' });
+  assert.equal(drafts.size(), 2, 'первый просрочен и убран');
+  assert.equal(drafts.take(second).text, 'второй');
+  assert.equal(drafts.size(), 1);
 });
 
 test('телемост: проверки чужого текста', () => {
   assert.equal(oneLine(' а\n\u2028б\u202e\u00a0 в '), 'а б в');
   assert.ok(!hidden('\n') && !hidden('\t') && !hidden('ё') && !hidden(' ') && !hidden('🚀'));
+  assert.ok(![...'Привет, hello — «ёж» №1 é 한국어 日本 👍🏽'].some(hidden), 'обычный текст');
   assert.ok(hidden('\ud800'), 'половина суррогатной пары');
   assert.ok(mixedScript('Чат Pуководство') && !mixedScript('Релиз backend'));
   assert.equal(lookAlike('ＲＥＬＥＡＳＥ'), lookAlike('release'));

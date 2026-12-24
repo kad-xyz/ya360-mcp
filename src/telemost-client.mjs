@@ -336,9 +336,13 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
     api,
     fanout: async (method, body) => (await session()).call(method, body),
 
-    /** Отправляет одно ClientMessage.Plain. Никогда не повторяет сама: повтор мог бы отправить сообщение дважды. */
-    async push(plain) {
+    /**
+     * Отправляет одно ClientMessage.Plain. Никогда не повторяет сама: повтор мог бы отправить сообщение дважды.
+     * signal — отмена вызова: проверяется после подключения, перед самой отправкой.
+     */
+    async push(plain, { signal } = {}) {
       const opened = await session();
+      if (signal?.aborted) throw new Error('вызов отменён — сообщение не отправлено');
       if (!opened.subscriptionId) throw new Error('Телемост не прислал id подписки — отправить сообщение нельзя');
       const body = {
         ClientTransportId: { XivaSubscriptionId: opened.subscriptionId },

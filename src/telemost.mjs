@@ -10,8 +10,8 @@ import { CONFIRM_TTL, confirmationText, createDrafts, plainMessage, sendTarget }
 const PAGE = 50;
 const DAY = 24 * 3600 * 1000;
 
-/** fetch, connect и now (мс) подменяются в тестах. До первого вызова инструмента к сети и cookie не обращается. */
-export function registerTelemost(server, config, { fetch, connect, now = Date.now } = {}) {
+/** fetch, connect, now (мс) и drafts подменяются в тестах. До первого вызова инструмента к сети и cookie не обращается. */
+export function registerTelemost(server, config, { fetch, connect, now = Date.now, drafts = createDrafts(now) } = {}) {
   const { tz } = config;
   const client = createTelemost({ cookie: config.telemost.cookie, fetch, connect });
   const store = createStore();
@@ -199,15 +199,21 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
     return { target, confirmation: confirmationText(target, text) };
   }
 
+  /** Об отменённом вызове модель уже узнала как о неудаче и может повторить его: отправлять по нему нельзя. */
+  function stopIfCancelled(signal) {
+    if (signal.aborted) throw new Error('вызов отменён — сообщение не отправлено');
+  }
+
   /** Отправляет сообщение. Вызывать только после согласия пользователя с confirmation этого же адресата и текста. */
-  async function post(target, text) {
-    const { MessageInfo: info } = await client.push(plainMessage(target, text));
+  async function post(target, text, signal) {
+    stopIfCancelled(signal);
+    const { MessageInfo: info } = await client.push(plainMessage(target, text), { signal });
     const tsMcs = info?.TimestampMcs ?? null;
     return { sent: true, chat_id: target.chatId, ts_mcs: tsMcs, ts: iso(tsMcs, tz) };
   }
 
-  /** Спрашивает пользователя в самом клиенте. true — только если он отметил «Отправить» и подтвердил форму. */
-  async function approved(message) {
+  /** Спрашивает пользователя в самом клиенте. true — только если он отметил «Отправить» и подтвердил форму. Отмена вызова отзывает форму. */
+  async function approved(message, signal) {
     let answer;
     try {
       answer = await server.server.server.elicitInput({
@@ -219,7 +225,7 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
             send: { type: 'boolean', title: 'Отправить', description: 'Отметьте, чтобы сообщение ушло от вашего имени', default: false },
           },
         },
-      }, { timeout: CONFIRM_TTL });
+      }, { timeout: CONFIRM_TTL, signal });
     } catch (err) {
       throw new Error(`не удалось спросить пользователя, ничего не отправлено: ${err.message}`);
     }
@@ -245,21 +251,20 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
       kind: 'send',
       destructive: true,
       input: message,
-    }, async (args) => {
-      if (!server.server.server.getClientCapabilities()?.elicitation) {
+    }, async (args, { signal }) => {
+      // пустое elicitation старых клиентов SDK сам превращает в { form: {} }
+      if (!server.server.server.getClientCapabilities()?.elicitation?.form) {
         throw new Error(
-          'ничего не отправлено: этот клиент не умеет спрашивать пользователя (elicitation). ' +
+          'ничего не отправлено: этот клиент не умеет показывать пользователю форму (elicitation). ' +
           'Подтверждение в переписке включается настройкой YANDEX_TELEMOST_CONFIRM=chat',
         );
       }
       const { target, confirmation } = await prepare(args);
-      if (!(await approved(confirmation))) return { sent: false, reason: 'пользователь не подтвердил' };
-      return post(target, args.text);
+      if (!(await approved(confirmation, signal))) return { sent: false, reason: 'пользователь не подтвердил' };
+      return post(target, args.text, signal);
     });
     return;
   }
-
-  const drafts = createDrafts(now);
 
   defineTool(server, 'telemost_draft_message', {
     title: 'Телемост: подготовить сообщение',
@@ -281,8 +286,9 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
     kind: 'send',
     destructive: true,
     input: { draft_id: z.string().min(1).describe('draft_id из telemost_draft_message') },
-  }, async ({ draft_id }) => {
+  }, async ({ draft_id }, { signal }) => {
+    stopIfCancelled(signal);
     const { target, text } = drafts.take(draft_id);
-    return post(target, text);
+    return post(target, text, signal);
   });
 }
