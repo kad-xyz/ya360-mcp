@@ -196,12 +196,11 @@ const tick = () => new Promise((r) => setImmediate(r));
 /** Поддельный сокет: на запрос отвечает answers[method](body) — нагрузкой, готовым кадром (Buffer) или ничем. */
 class FakeSocket extends EventEmitter {
   sent = [];
-  pings = 0;
   closed = false;
 
-  constructor(url, options, { answers, greeting, pong }) {
+  constructor(url, options, { answers, greeting }) {
     super();
-    Object.assign(this, { url, headers: options.headers, answers, answersPing: pong });
+    Object.assign(this, { url, headers: options.headers, answers });
     setImmediate(() => {
       this.emit('open');
       for (const text of greeting) this.text(text);
@@ -221,11 +220,6 @@ class FakeSocket extends EventEmitter {
     if (answer) setImmediate(() => this.emit('message', Buffer.isBuffer(answer) ? answer : dataFrame(reqId, answer), true));
   }
 
-  ping() {
-    this.pings++;
-    if (this.answersPing) setImmediate(() => this.emit('pong'));
-  }
-
   close() {
     this.closed = true;
     setImmediate(() => this.emit('close', 1000));
@@ -238,21 +232,22 @@ class FakeSocket extends EventEmitter {
 
 const SUBSCRIBED = '{"operation":"subscribed","subscription-id":"S"}';
 
-const GREETING = ['{"operation":"ping"}', SUBSCRIBED];
+const PING = '{"operation":"ping"}';
+const GREETING = [PING, SUBSCRIBED];
 
 /** Фабрика поддельных сокетов и список всех открытых. */
-function fakeConnect(answers, { greeting = GREETING, pong = true } = {}) {
+function fakeConnect(answers, { greeting = GREETING } = {}) {
   const sockets = [];
   const connect = (url, options) => {
-    const socket = new FakeSocket(url, options, { answers: { whoami: () => WHOAMI, ...answers }, greeting, pong });
+    const socket = new FakeSocket(url, options, { answers: { whoami: () => WHOAMI, ...answers }, greeting });
     sockets.push(socket);
     return socket;
   };
   return { sockets, connect };
 }
 
-function setup({ answers = {}, greeting = GREETING, cookie = () => COOKIE, fetch, timeouts, pong = true } = {}) {
-  const { sockets, connect } = fakeConnect(answers, { greeting, pong });
+function setup({ answers = {}, greeting = GREETING, cookie = () => COOKIE, fetch, timeouts } = {}) {
+  const { sockets, connect } = fakeConnect(answers, { greeting });
   return { sockets, telemost: createTelemost({ cookie, fetch, connect, timeouts }) };
 }
 
@@ -393,6 +388,23 @@ test('телемост: неудачный вход не запоминаетс�
   assert.equal(sockets[0].closed, true);
   ok = true;
   assert.deepEqual(await telemost.me(), ME);
+});
+
+test('телемост: вход без uid — ошибка с подсказкой про cookie, такой вход не запоминается', async () => {
+  const seen = [];
+  const { telemost, sockets } = setup({
+    answers: { whoami: () => ({ UserInfo: { Guid: 'g-me', DisplayName: 'Я' } }), push: () => ({ Status: 1 }) },
+    fetch: async (_url, init) => {
+      seen.push(new Headers(init.headers).has('X-Uid'));
+      return Response.json({ status: 'ok', data: {} });
+    },
+  });
+  await assert.rejects(telemost.me(), (err) => /нет uid.*YANDEX_TELEMOST_COOKIE/.test(err.message) && noSecrets(err));
+  assert.equal(sockets[0].closed, true);
+  await assert.rejects(telemost.push(PLAIN, { uid: 42 }), /нет uid/);
+  assert.equal(sockets.flatMap(pushes).length, 0);
+  await telemost.api('search', {});
+  assert.deepEqual(seen, [false]);
 });
 
 const PLAIN = { ChatId: 'c', PayloadId: 'p', Text: { MessageText: 'привет' } };
@@ -563,29 +575,34 @@ test('телемост: после таймаута соединение зак�
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('телемост: пинг без ответа закрывает соединение, отправка не повторяется', async () => {
-  const { telemost, sockets } = setup({ pong: false, timeouts: { ping: 10, pong: 10 } });
+test('телемост: молчание сервера закрывает соединение, следующий вызов открывает новое, отправка не повторяется', async () => {
+  const { telemost, sockets } = setup({ timeouts: { idle: 30 } });
   await telemost.me();
   await assert.rejects(telemost.push(PLAIN), /могло уйти/);
-  assert.equal(sockets[0].pings, 1);
   assert.equal(sockets[0].closed, true);
-  sockets[0].answersPing = true;
   assert.deepEqual(await telemost.fanout('whoami', {}), WHOAMI);
   assert.equal(sockets.length, 2);
-  assert.equal(pushes(sockets[1]).length, 0);
+  assert.deepEqual(sockets.map((s) => pushes(s).length), [1, 0]);
 });
 
-test('телемост: пинг с ответом держит соединение, после закрытия пингов нет', async () => {
-  const { telemost, sockets } = setup({ timeouts: { ping: 5, pong: 200 } });
-  await telemost.me();
-  for (let i = 0; i < 100 && sockets[0].pings < 3; i++) await sleep(5);
-  assert.ok(sockets[0].pings >= 3);
-  await telemost.fanout('whoami', {});
-  assert.equal(sockets.length, 1);
-  sockets[0].emit('close', 1006);
-  const { pings } = sockets[0];
-  await sleep(30);
-  assert.equal(sockets[0].pings, pings);
+test('телемост: любые кадры сервера держат соединение, сам клиент между вызовами молчит', async () => {
+  const event = dataFrame(999, { чужое: 'событие' });
+  for (const frame of [(s) => s.text(PING), (s) => s.emit('message', event, true)]) {
+    const { telemost, sockets } = setup({ timeouts: { idle: 200 } });
+    await telemost.me();
+    const [socket] = sockets;
+    const sent = socket.sent.length;
+    for (let i = 0; i < 10; i++) {
+      await sleep(40);
+      frame(socket);
+    }
+    assert.deepEqual([socket.closed, socket.sent.length], [false, sent]);
+    await telemost.fanout('whoami', {});
+    assert.equal(sockets.length, 1);
+    while (!socket.closed) await sleep(20); // кадров больше нет
+    await telemost.fanout('whoami', {});
+    assert.equal(sockets.length, 2);
+  }
 });
 
 // ───────────────────────────────────────────── настройки и права
@@ -1000,6 +1017,42 @@ test('телемост: загрузка одного чата — только 
   assert.deepEqual(await t.call('telemost_search_synced', { query: 'чужое' }), []);
 });
 
+test('телемост: отменённая загрузка истории не запрашивает следующие страницы', async () => {
+  const chats = ['0/0/a', '0/0/b'].map((id) => ({
+    ChatId: id, ChatInfo: { Name: id }, LastTsMcs: TS, Messages: Array.from({ length: 200 }, (_, i) => raw(id, TS - i, `шум ${i}`)),
+  }));
+  const call = new AbortController();
+  const history = historyOf(chats);
+  let pages = 0;
+  const t = tools({
+    answers: {
+      history: (body) => {
+        if (body.ChatId && ++pages === 2) call.abort();
+        return history(body);
+      },
+    },
+  });
+  assert.ok((await t.call('telemost_sync', {}, call.signal)).error);
+  await sleep(10);
+  assert.equal(pages, 2);
+});
+
+test('телемост: загрузка истории кончается, если сервер отдаёт одну и ту же страницу', async () => {
+  const chat = { ChatId: GROUP, ChatInfo: { Name: 'Команда' }, LastTsMcs: TS, Messages: Array.from({ length: 60 }, (_, i) => raw(GROUP, TS - i, `шум ${i}`)) };
+  const history = historyOf([chat]);
+  let pages = 0;
+  const t = tools({
+    answers: {
+      history: ({ MaxTimestamp, ...body }) => {
+        if (body.ChatId && ++pages > 5) return { Chats: [] }; // без защиты тест упадёт, а не зависнет
+        return history(body);
+      },
+    },
+  });
+  const { synced, store } = await t.call('telemost_sync');
+  assert.deepEqual([pages, synced, store.messages], [2, { Команда: 50 }, 50]);
+});
+
 // ───────────────────────────────────────────── отправка
 
 const PARENT_TS = 1790000000000000;
@@ -1279,6 +1332,19 @@ test('телемост: отправка — негодный адресат и�
   }
   const longest = sendTools();
   assert.equal((await longest.send({ chat_id: GROUP, text: '🚀'.repeat(6000) })).sent, true, 'предел — в символах');
+});
+
+test('телемост: отправка — cookie без yandexuid: отказ до вопроса и до черновика', async () => {
+  const cookie = () => COOKIE.replace(/yandexuid=\d+; /, '');
+  const args = { chat_id: GROUP, text: 'привет' };
+  const form = sendTools({ cookie });
+  assert.match((await form.send(args)).error, /нет yandexuid/);
+  assert.deepEqual([form.asked, form.posted()], [[], []]);
+
+  const drafts = createDrafts(Date.now);
+  const chat = chatMode({ cookie, drafts });
+  assert.match((await chat.call('telemost_draft_message', args)).error, /нет yandexuid/);
+  assert.deepEqual([drafts.size(), chat.posted()], [0, []]);
 });
 
 test('телемост: отправка — id треда как чат: вопрос называет родителя', async () => {

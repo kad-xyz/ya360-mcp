@@ -164,7 +164,8 @@ function openXiva({ cookie, connect, timeouts }) {
   const pending = new Map();
   let lastId = 0;
   let alive = true;
-  let timer = null; // подписка, затем пинги
+  let subscribed = false;
+  let timer = null; // ожидание подписки, затем контроль тишины
   let refuse;
   const socket = connect(xivaUrl(sessionUid(cookie)), {
     headers: { Cookie: cookie, Origin: ORIGIN, 'User-Agent': USER_AGENT },
@@ -181,14 +182,13 @@ function openXiva({ cookie, connect, timeouts }) {
     socket.terminate();
   }
 
-  /** Пинг раз в timeouts.ping; нет ответа за timeouts.pong — связь мертва (сон ноутбука, смена сети). */
-  function heartbeat() {
+  /**
+   * Любой кадр сервера отодвигает срок: он сам шлёт {"operation":"ping"} раз в минуту, а на пинги WebSocket не отвечает.
+   * Тишина дольше timeouts.idle — связь мертва (сон ноутбука, смена сети).
+   */
+  function watch() {
     clearTimeout(timer);
-    if (!alive) return;
-    timer = setTimeout(() => {
-      timer = setTimeout(() => fail('Телемост не ответил на пинг'), timeouts.pong).unref();
-      socket.ping();
-    }, timeouts.ping).unref();
+    if (alive) timer = setTimeout(() => fail('Телемост замолчал'), timeouts.idle).unref();
   }
 
   function call(method, body) {
@@ -232,6 +232,7 @@ function openXiva({ cookie, connect, timeouts }) {
     timer = setTimeout(() => fail('Телемост не подтвердил подписку вовремя'), timeouts.subscribe);
 
     socket.on('message', (data, isBinary) => {
+      if (subscribed) watch();
       if (isBinary) return receive(data);
       let event;
       try {
@@ -240,8 +241,8 @@ function openXiva({ cookie, connect, timeouts }) {
         return;
       }
       if (event?.operation === 'subscribed') {
-        socket.on('pong', heartbeat);
-        heartbeat();
+        subscribed = true;
+        watch();
         resolve(event['subscription-id']);
       } else if (event?.operation === 'xivaws-error') {
         fail(`Телемост отказал в подключении: ${redact(data, cookie)} — ${COOKIE_HINT}`);
@@ -265,7 +266,7 @@ function openXiva({ cookie, connect, timeouts }) {
  * fetch, connect и timeouts (мс) подменяются в тестах.
  */
 export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fetch, connect = openSocket, timeouts }) {
-  const limits = { subscribe: 10_000, call: 30_000, ping: 20_000, pong: 20_000, ...timeouts };
+  const limits = { subscribe: 10_000, call: 30_000, idle: 150_000, ...timeouts };
   let link = null; // { cookie, socket, ready } — последнее соединение, в том числе ещё открывается или уже оборвано
   let identity = null; // { cookie, me } — последний удачный вход и его cookie
 
@@ -323,6 +324,7 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
       const subscriptionId = await socket.ready;
       const { UserInfo: info } = await socket.call('whoami', {});
       if (!info) throw new Error('whoami: в ответе Телемоста нет UserInfo');
+      if (!info.Uid) throw new Error(`whoami: в ответе Телемоста нет uid — ${COOKIE_HINT}`);
       const organization = info.OrganizationInfos?.[0];
       const me = {
         uid: info.Uid,
@@ -352,6 +354,12 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
 
   return {
     api,
+
+    /** Ошибка, если с нынешним cookie отправить нельзя. Для проверки до того, как спрашивать пользователя. */
+    async assertCanPush() {
+      browserId(await currentCookie());
+    },
+
     fanout: async (method, body) => (await session()).call(method, body),
 
     /**

@@ -34,12 +34,15 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
 
   const chatPage = async (chatId, beforeMcs, limit) => (await historyPage(chatId, beforeMcs, limit))[0];
 
-  /** Все сообщения чата или треда начиная с sinceMcs. */
-  async function fetchSince(chatId, sinceMcs) {
+  /** Все сообщения чата или треда начиная с sinceMcs. signal — отмена вызова: проверяется перед каждой страницей. */
+  async function fetchSince(chatId, sinceMcs, signal) {
     const messages = [];
     let before = null;
     for (;;) {
+      signal?.throwIfAborted();
       const page = await chatPage(chatId, before, PAGE);
+      // страница не старше прежней — сервер не учёл MaxTimestamp, дальше шёл бы бесконечный повтор
+      if (before !== null && page[0]?.ts_mcs >= before) return messages;
       const fresh = page.filter((m) => m.ts_mcs >= sinceMcs);
       messages.push(...fresh);
       if (fresh.length < PAGE) return messages;
@@ -145,7 +148,7 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
       'Загружает сообщения за последние days дней (от 1 до 90) вместе с ответами в тредах — для telemost_search_synced. ' +
       'Без chat_id — все чаты и треды, где что-то писали. Копия хранится в памяти до перезапуска сервера.',
     input: { chat_id: chat.optional(), days: z.number().min(1).max(90).default(7) },
-  }, async ({ chat_id, days }) => {
+  }, async ({ chat_id, days }, { signal }) => {
     const since = Math.floor((now() - days * DAY) * 1000);
     const chats = (await allChats()).filter((c) => !chat_id || c.ChatId === chat_id);
     const names = new Map(chats.map((c) => [c.ChatId, chatView(c, tz).name]));
@@ -162,7 +165,7 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
 
     const synced = new Map();
     async function pull(id, name) {
-      const messages = await fetchSince(id, since);
+      const messages = await fetchSince(id, since, signal);
       store.replace(id, since, name, messages);
       synced.set(name, (synced.get(name) ?? 0) + messages.length);
       return messages;
@@ -192,8 +195,9 @@ export function registerTelemost(server, config, { fetch, connect, now = Date.no
 
   // ───────────────────────────────────────────── отправка: проверки → согласие пользователя → push
 
-  /** Проверенный адресат и текст вопроса. Негодный адресат или текст — ошибка, до вопроса дело не доходит. */
+  /** Проверенный адресат и текст вопроса. Негодный cookie, адресат или текст — ошибка, до вопроса дело не доходит. */
   async function prepare({ chat_id, text, thread_of, reply_to }) {
+    await client.assertCanPush();
     const { uid } = await client.me();
     const chats = (await allChats()).map((c) => chatView(c, tz));
     const target = await sendTarget({ chatId: chat_id, threadOf: thread_of, replyTo: reply_to }, { chats, chatPage });
