@@ -31,7 +31,7 @@ endorsed by Yandex LLC.
 | Wiki | page by link or address (Markdown text), child pages, full-text search | create a page, append to the top or bottom, rewrite (guarded against overwriting others' edits), delete and restore |
 | Telemost chats ([optional](#telemost-chats)) | chats and their members, messages with threads, search across the whole history, loading recent days into memory for prefix search, people | send a message to a chat or thread, also as a quoted reply — with your [confirmation](#telemost-chats) of the exact text and destination |
 
-65 tools in total — see the [tool reference](https://github.com/cyxar4uk/ya360-mcp/wiki/Инструменты).
+65 tools in total, up to 64 at once — see the [tool reference](https://github.com/cyxar4uk/ya360-mcp/wiki/Инструменты).
 
 ### Workflows
 

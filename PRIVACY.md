@@ -56,8 +56,9 @@ Telemost chats are off until you set them up, and they work differently from the
   without notice.
 - **Chat content is never written to disk.** The copy loaded by `telemost_sync` for search, and drafts awaiting your
   confirmation, live in the memory of the server process and disappear when it exits.
-- The connection to `push.yandex.ru` opens on the first Telemost call and may stay open until the server exits; while it is
-  open, the server only sends short keep-alive pings between calls.
+- The connection to `push.yandex.ru` opens on the first Telemost call and stays open while the server process
+  runs. Between calls the server sends nothing over it. It is a subscription: Yandex sends service pings and notifications
+  about chat activity over it, and the server ignores them and does not store them.
 - Sending needs the `telemost.send` permission group and your consent to the exact text and destination of each message.
   By default (`elicitation` mode) the client application asks you in a form, and the server sends only after you tick the box.
   In `chat` mode the server relies on Claude to show you the draft and get your "yes", and can't verify that it did.
@@ -120,7 +121,8 @@ Questions — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues); sec
   восстановлен по наблюдению за веб-клиентом; Яндекс может изменить или закрыть его без предупреждения.
 - **Переписка на диск не пишется:** копия, загруженная `telemost_sync` для поиска, и черновики, ждущие подтверждения, живут
   в памяти процесса до остановки сервера. Соединение с `push.yandex.ru` открывается при первом обращении к Телемосту
-  и может держаться до остановки сервера. Между вызовами по нему идут только короткие проверки связи.
+  и остаётся открытым, пока работает процесс сервера. Между вызовами сервер ничего по нему не отправляет. Это подписка:
+  Яндекс присылает по нему служебные пинги и уведомления о событиях в чатах, а сервер их игнорирует и не сохраняет.
 - **Отправка в Телемост** требует группы `telemost.send` и вашего согласия с точным текстом и адресатом каждого сообщения.
   По умолчанию (режим `elicitation`) вас спрашивает форма приложения-клиента, и сервер отправляет, только если вы поставили
   отметку. В режиме `chat` сервер полагается на то, что Claude покажет черновик и получит ваше «да», — проверить это он не может.
