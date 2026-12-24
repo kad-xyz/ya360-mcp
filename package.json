@@ -15,13 +15,13 @@
     "yandex-wiki",
     "yandex-telemost"
   ],
-  "homepage": "https://github.com/cyxar4uk/ya360-mcp#readme",
+  "homepage": "https://github.com/kad-xyz/ya360-mcp#readme",
   "bugs": {
-    "url": "https://github.com/cyxar4uk/ya360-mcp/issues"
+    "url": "https://github.com/kad-xyz/ya360-mcp/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cyxar4uk/ya360-mcp.git"
+    "url": "git+https://github.com/kad-xyz/ya360-mcp.git"
   },
   "license": "MIT",
   "author": "Ilia Mel (https://github.com/cyxar4uk)",

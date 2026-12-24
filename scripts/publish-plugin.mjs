@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dry = process.argv.includes('--dry');
 const BRANCH = 'plugin';
-const REPO = 'https://github.com/cyxar4uk/ya360-mcp';
+// куда выкладывать: по умолчанию origin; в клоне с несколькими адресами — YA360_REMOTE=<имя>
+const REMOTE = process.env.YA360_REMOTE || 'origin';
+const REPO = 'https://github.com/kad-xyz/ya360-mcp';
 const FILES = [
   '.claude-plugin/plugin.json', '.gitattributes', 'dist', 'skills', 'src',
   'README.md', 'README.ru.md', 'LICENSE', 'PRIVACY.md', 'SECURITY.md', 'CHANGELOG.md',
@@ -67,14 +69,14 @@ if (dry) {
 
 if (git(['status', '--porcelain'])) fail('Есть незакоммиченные изменения — сначала закоммитьте их.');
 const sha = git(['rev-parse', 'HEAD']);
-git(['fetch', '-q', 'origin']);
-if (!git(['branch', '-r', '--contains', sha]).split('\n').some((b) => b.trim() === 'origin/main')) {
-  fail('Текущий коммит ещё не в origin/main — сначала отправьте main и дождитесь зелёных проверок.');
+git(['fetch', '-q', REMOTE]);
+if (!git(['branch', '-r', '--contains', sha]).split('\n').some((b) => b.trim() === `${REMOTE}/main`)) {
+  fail('Текущий коммит ещё не в main на сервере — сначала отправьте main и дождитесь зелёных проверок.');
 }
 const check = spawnSync(process.execPath, [join(root, 'scripts', 'build.mjs'), '--check'], { stdio: 'inherit' });
 if (check.status !== 0) fail('dist не совпадает с исходниками — npm run build.');
 
-const url = git(['remote', 'get-url', 'origin']);
+const url = git(['remote', 'get-url', REMOTE]);
 const work = join(root, 'build', 'plugin');
 rmSync(work, { recursive: true, force: true });
 const exists = spawnSync('git', ['ls-remote', '--exit-code', '--heads', url, BRANCH], { stdio: 'ignore' }).status === 0;

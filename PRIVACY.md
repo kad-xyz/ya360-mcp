@@ -95,7 +95,7 @@ ya360-mcp is a work tool and is not intended for people under 18.
 ## Changes and contact
 
 Changes to this policy are published in this file; its history is in the repository.
-Questions — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues); security problems — privately, see
+Questions — [GitHub Issues](https://github.com/kad-xyz/ya360-mcp/issues); security problems — privately, see
 [SECURITY.md](SECURITY.md).
 
 ---
@@ -134,4 +134,4 @@ Questions — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues); sec
   Безопасность → Доступ к данным. Если подключали Телемост — удалить файл с cookie и выйти из этой браузерной сессии
   в Яндекс ID: само удаление cookie с компьютера сессию не завершает.
 - Не предназначено для лиц младше 18 лет.
-- Вопросы — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues), уязвимости — [SECURITY.md](SECURITY.md).
+- Вопросы — [GitHub Issues](https://github.com/kad-xyz/ya360-mcp/issues), уязвимости — [SECURITY.md](SECURITY.md).

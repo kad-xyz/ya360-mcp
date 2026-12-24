@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const src = join(root, 'docs', 'wiki');
 const work = join(root, 'build', 'wiki');
-const url = process.env.WIKI_URL || 'https://github.com/cyxar4uk/ya360-mcp.wiki.git';
+const url = process.env.WIKI_URL || 'https://github.com/kad-xyz/ya360-mcp.wiki.git';
 
 const git = (args, cwd = work) => {
   const r = spawnSync('git', args, { cwd, stdio: 'inherit' });

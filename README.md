@@ -1,6 +1,6 @@
 # ya360-mcp
 
-[![CI](https://github.com/cyxar4uk/ya360-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cyxar4uk/ya360-mcp/actions/workflows/ci.yml)
+[![CI](https://github.com/kad-xyz/ya360-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kad-xyz/ya360-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 20+](https://img.shields.io/badge/node-%E2%89%A520-green.svg)
 
@@ -10,7 +10,7 @@ An unofficial MCP server and Claude plugin that lets Claude work with **Yandex T
 **Yandex Calendar**, **Yandex Wiki** and **Yandex Telemost** chats (Yandex 360) on your behalf. Not affiliated with or
 endorsed by Yandex LLC.
 
-**Documentation — [wiki](https://github.com/cyxar4uk/ya360-mcp/wiki)** (in Russian): installation, sign-in, workflows with examples, FAQ.
+**Documentation — [wiki](https://github.com/kad-xyz/ya360-mcp/tree/main/docs/wiki)** (in Russian): installation, sign-in, workflows with examples, FAQ.
 
 - **One-click sign-in** — "Sign in with Yandex" in the browser; no app passwords, no OAuth app of your own.
 - **Runs on your computer** — data goes directly between you and Yandex, there are no intermediary servers;
@@ -31,7 +31,7 @@ endorsed by Yandex LLC.
 | Wiki | page by link or address (Markdown text), child pages, full-text search | create a page, append to the top or bottom, rewrite (guarded against overwriting others' edits), delete and restore |
 | Telemost chats ([optional](#telemost-chats)) | chats and their members, messages with threads, search across the whole history, loading recent days into memory for prefix search, people | send a message to a chat or thread, also as a quoted reply — with your [confirmation](#telemost-chats) of the exact text and destination |
 
-65 tools in total, up to 64 at once — see the [tool reference](https://github.com/cyxar4uk/ya360-mcp/wiki/Инструменты).
+65 tools in total, up to 64 at once — see the [tool reference](https://github.com/kad-xyz/ya360-mcp/blob/main/docs/wiki/Инструменты.md).
 
 ### Workflows
 
@@ -69,7 +69,7 @@ plugin: `ya360-mcp register`). **In Claude Desktop** the same workflows are in t
 - "How is the current sprint going? Who is overloaded?"
 - "Draft a reply to the last email from Anna — don't send it."
 
-More examples — [wiki: Примеры запросов](https://github.com/cyxar4uk/ya360-mcp/wiki/Примеры-запросов) (in Russian).
+More examples — [wiki: Примеры запросов](https://github.com/kad-xyz/ya360-mcp/blob/main/docs/wiki/Примеры-запросов.md) (in Russian).
 
 ## Installation
 
@@ -82,19 +82,19 @@ must be on your PATH.
 Requires Node.js 20 or newer.
 
 ```
-/plugin marketplace add cyxar4uk/ya360-mcp
+/plugin marketplace add kad-xyz/ya360-mcp
 /plugin install ya360@ya360-mcp
 ```
 
 ### Claude Desktop — extension
 
-Download `ya360-<version>.mcpb` from the [releases page](https://github.com/cyxar4uk/ya360-mcp/releases) and open it
+Download `ya360-<version>.mcpb` from the [releases page](https://github.com/kad-xyz/ya360-mcp/releases) and open it
 (or Settings → Extensions → Install). No Node.js needed — Claude Desktop's built-in runtime is used.
 
 ### Manual — any MCP client
 
 ```bash
-git clone https://github.com/cyxar4uk/ya360-mcp && cd ya360-mcp
+git clone https://github.com/kad-xyz/ya360-mcp && cd ya360-mcp
 npm install
 node src/main.mjs setup
 ```
@@ -236,7 +236,7 @@ Report vulnerabilities privately: Security → Report a vulnerability ([SECURITY
 - **The code that runs:** the plugin starts `node dist/ya360-mcp.mjs` — a single-file esbuild bundle of `src/` and the
   npm packages pinned in `package-lock.json`. CI rebuilds it on every push and fails if it differs from the committed
   file (`npm run check:dist`); third-party licenses are in `dist/THIRD_PARTY_LICENSES.txt`. The plugin is installed from
-  the [`plugin`](https://github.com/cyxar4uk/ya360-mcp/tree/plugin) branch: the manifest, the bundle, the workflows,
+  the [`plugin`](https://github.com/kad-xyz/ya360-mcp/tree/plugin) branch: the manifest, the bundle, the workflows,
   the readable `src/` and the documents — without `package.json`, so installing it downloads no npm packages.
 
 ## Commands
@@ -298,5 +298,5 @@ Contributing — [CONTRIBUTING.md](CONTRIBUTING.md) (in Russian). License — [M
 
 ## Support
 
-Questions and bugs — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues). Security problems — privately,
+Questions and bugs — [GitHub Issues](https://github.com/kad-xyz/ya360-mcp/issues). Security problems — privately,
 see [SECURITY.md](SECURITY.md). Privacy — [PRIVACY.md](PRIVACY.md).

@@ -1,6 +1,6 @@
 # ya360-mcp
 
-[![Проверки](https://github.com/cyxar4uk/ya360-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cyxar4uk/ya360-mcp/actions/workflows/ci.yml)
+[![Проверки](https://github.com/kad-xyz/ya360-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kad-xyz/ya360-mcp/actions/workflows/ci.yml)
 [![Лицензия: MIT](https://img.shields.io/badge/лицензия-MIT-blue.svg)](LICENSE)
 ![Node.js 20+](https://img.shields.io/badge/node-%E2%89%A520-green.svg)
 
@@ -10,7 +10,7 @@
 **Телемоста** от вашего имени.
 Проект не связан с ООО «Яндекс» и не одобрен им.
 
-**Документация — [вики](https://github.com/cyxar4uk/ya360-mcp/wiki):** установка, подключение, сценарии с примерами, частые вопросы.
+**Документация — [вики](https://github.com/kad-xyz/ya360-mcp/tree/main/docs/wiki):** установка, подключение, сценарии с примерами, частые вопросы.
 
 - **Подключение в один клик** — «Войти через Яндекс» в браузере, без паролей приложений и своих OAuth-приложений.
 - **Всё у вас на компьютере** — данные идут напрямую между вами и Яндексом, промежуточных серверов нет;
@@ -63,19 +63,19 @@
 Нужен Node.js 20 или новее.
 
 ```
-/plugin marketplace add cyxar4uk/ya360-mcp
+/plugin marketplace add kad-xyz/ya360-mcp
 /plugin install ya360@ya360-mcp
 ```
 
 ### Claude Desktop — расширение
 
-Скачайте `ya360-<версия>.mcpb` со [страницы выпусков](https://github.com/cyxar4uk/ya360-mcp/releases) и откройте его
+Скачайте `ya360-<версия>.mcpb` со [страницы выпусков](https://github.com/kad-xyz/ya360-mcp/releases) и откройте его
 (или Настройки → Расширения → Установить). Node.js ставить не нужно — используется встроенный в Claude Desktop.
 
 ### Вручную — любой клиент MCP
 
 ```bash
-git clone https://github.com/cyxar4uk/ya360-mcp && cd ya360-mcp
+git clone https://github.com/kad-xyz/ya360-mcp && cd ya360-mcp
 npm install
 node src/main.mjs setup
 ```
@@ -209,7 +209,7 @@ Linux — Secret Service через `secret-tool` (пакет `libsecret-tools`)
   (`claude mcp add` и/или `claude_desktop_config.json`) и `ya360-mcp skills install` (`~/.claude/skills`).
 - **Что исполняется:** плагин запускает `node dist/ya360-mcp.mjs` — сборку esbuild из `src/` и пакетов, закреплённых
   в `package-lock.json`; CI пересобирает её при каждой отправке и падает, если она не совпадает с закоммиченной.
-  Плагин ставится из ветки [`plugin`](https://github.com/cyxar4uk/ya360-mcp/tree/plugin): манифест, сборка, сценарии,
+  Плагин ставится из ветки [`plugin`](https://github.com/kad-xyz/ya360-mcp/tree/plugin): манифест, сборка, сценарии,
   исходники для чтения и документы — без `package.json`, поэтому при установке пакеты npm не скачиваются.
 
 ## Команды
@@ -268,5 +268,5 @@ packaging/mcpb/      манифест расширения Claude Desktop
 
 ## Поддержка
 
-Вопросы и ошибки — [GitHub Issues](https://github.com/cyxar4uk/ya360-mcp/issues), уязвимости — закрыто, см.
+Вопросы и ошибки — [GitHub Issues](https://github.com/kad-xyz/ya360-mcp/issues), уязвимости — закрыто, см.
 [SECURITY.md](SECURITY.md), конфиденциальность — [PRIVACY.md](PRIVACY.md).

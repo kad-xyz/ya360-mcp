@@ -5,7 +5,7 @@
 ## Разработка
 
 ```bash
-git clone https://github.com/cyxar4uk/ya360-mcp && cd ya360-mcp
+git clone https://github.com/kad-xyz/ya360-mcp && cd ya360-mcp
 npm install
 npm test               # проверки без сети
 npm run smoke          # поднять сервер как клиент MCP (с вашими настройками)
