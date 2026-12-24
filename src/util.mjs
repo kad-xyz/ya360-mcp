@@ -10,12 +10,13 @@ const asText = (data) => (typeof data === 'string' ? data : JSON.stringify(data,
  * Регистрирует инструмент; ошибки превращает в ответ isError, чтобы модель увидела причину,
  * а не обрыв соединения. kind — для подсказок клиенту: 'read' ничего не меняет; 'write' и 'send' только добавляют;
  * 'update' перезаписывает или убирает существующее (правка, перенос в корзину); 'delete' удаляет.
+ * destructive — явная подсказка вместо выведенной из kind: например, для отправки, которую не отозвать.
  */
-export function defineTool(server, name, { title, description, input = {}, kind = 'read' }, handler) {
+export function defineTool(server, name, { title, description, input = {}, kind = 'read', destructive = kind === 'update' || kind === 'delete' }, handler) {
   const annotations = {
     title,
     readOnlyHint: kind === 'read',
-    destructiveHint: kind === 'update' || kind === 'delete',
+    destructiveHint: destructive,
     openWorldHint: true,
   };
   server.registerTool(name, { title, description, inputSchema: input, annotations }, async (args) => {

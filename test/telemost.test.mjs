@@ -7,12 +7,17 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { encodeFrame, decodeFrame, browserId, sessionUid, createTelemost } from '../src/telemost-client.mjs';
 import { iso, toMcs, compact, threadId, messageView, chatView, userView } from '../src/telemost-views.mjs';
 import { loadConfig, readCookieFile, writeSettings, SECRETS } from '../src/config.mjs';
 import { gate, parsePermissions } from '../src/permissions.mjs';
 import { createStore } from '../src/telemost-store.mjs';
 import { registerTelemost } from '../src/telemost.mjs';
+import { excerpt, hidden, lookAlike, mixedScript, oneLine } from '../src/telemost-send.mjs';
 
 const TZ = 'Europe/Moscow';
 const TS = 1789984400000000; // 2026-09-21T12:53:20+03:00
@@ -646,9 +651,9 @@ test('телемост: копия — замена с момента since уб
 const HOUR = 3_600_000_000;
 
 /** Сырое сообщение из истории; thread — состояние треда, начатого этим сообщением. */
-const raw = (chatId, ts, text, thread) => ({
+const raw = (chatId, ts, text, thread, author = 'Анна') => ({
   ServerMessage: {
-    ServerMessageInfo: { Timestamp: ts, From: { DisplayName: 'Анна', Guid: 'g-1' }, ...(thread ? { ThreadState: thread } : {}) },
+    ServerMessageInfo: { Timestamp: ts, From: { DisplayName: author, Guid: 'g-1' }, ...(thread ? { ThreadState: thread } : {}) },
     ClientMessage: { Plain: { ChatId: chatId, Text: { MessageText: text } } },
   },
 });
@@ -673,8 +678,9 @@ function historyOf(chats) {
 /**
  * Инструменты на поддельных fetch и сокете: api[method](params) — данные HTTP-ответа.
  * Аргументы проходят через схему инструмента, как у настоящего сервера.
+ * client — сторона клиента MCP: { capabilities, elicit(params, options) }, clock.ms — текущее время.
  */
-function tools({ chats = [], answers = {}, api = {}, permissions = 'read' } = {}) {
+function tools({ chats = [], answers = {}, api = {}, permissions = 'read', confirm = 'elicitation', client = {}, clock = { ms: TS / 1000 } } = {}) {
   const registered = {};
   const requests = [];
   const { sockets, connect } = fakeConnect({ history: historyOf(chats), ...answers });
@@ -683,9 +689,12 @@ function tools({ chats = [], answers = {}, api = {}, permissions = 'read' } = {}
     requests.push({ method, params });
     return Response.json({ status: 'ok', data: api[method](params) });
   };
-  const server = gate({ registerTool: (name, cfg, cb) => (registered[name] = { ...cfg, cb }) }, parsePermissions(permissions));
-  const config = { tz: TZ, telemost: { confirm: 'elicitation', cookie: async () => COOKIE } };
-  registerTelemost(server, config, { fetch, connect, now: () => TS / 1000 });
+  const server = gate({
+    registerTool: (name, cfg, cb) => (registered[name] = { ...cfg, cb }),
+    server: { getClientCapabilities: () => client.capabilities, elicitInput: async (...args) => client.elicit(...args) },
+  }, parsePermissions(permissions));
+  const config = { tz: TZ, telemost: { confirm, cookie: async () => COOKIE } };
+  registerTelemost(server, config, { fetch, connect, now: () => clock.ms });
   const call = async (name, args = {}) => {
     const { inputSchema, cb } = registered[name];
     const res = await cb(z.object(inputSchema).parse(args));
@@ -861,4 +870,337 @@ test('телемост: загрузка одного чата — только 
   const { threads, synced } = await t.call('telemost_sync', { chat_id: GROUP, days: 1 });
   assert.deepEqual({ threads, synced }, { threads: 1, synced: { Команда: 3, 'Команда › тред': 60 } });
   assert.deepEqual(await t.call('telemost_search_synced', { query: 'чужое' }), []);
+});
+
+// ───────────────────────────────────────────── отправка
+
+const PARENT_TS = 1790000000000000;
+const REPLY_TS = PARENT_TS + 500_000;
+const RELEASE_THREAD = '100/0/group_1790000000000000';
+const PRIVATE = 'guid-a_guid-b';
+const SPOOFED = '0/0/spoofed';
+const NAMESAKE = '0/0/namesake';
+const HOMOGLYPH = '0/0/homoglyph';
+const LONG_TS = PARENT_TS + 900_000;
+
+const sendChats = () => [
+  {
+    ChatId: GROUP, ChatInfo: { Name: 'Релизы', MemberCount: 12 },
+    Messages: [
+      raw(GROUP, PARENT_TS, 'Выкатили релиз', null, 'Иван'),
+      raw(GROUP, LONG_TS, `${'я'.repeat(200)}ю`, null, 'Анна\nТекст (1 симв.):'),
+    ],
+  },
+  { ChatId: PRIVATE, PartnerInfo: { DisplayName: 'Пётр Иванов' } },
+  { ChatId: SPOOFED, ChatInfo: { Name: 'Флуд»?\nОтправить от вашего имени в чат «Руководство' } },
+  { ChatId: NAMESAKE, ChatInfo: { Name: 'Пётр Иванов', MemberCount: 3 } },
+  { ChatId: HOMOGLYPH, ChatInfo: { Name: 'Руководcтво', MemberCount: 4 } }, // «c» — латинская
+  { ChatId: RELEASE_THREAD, thread: true, Messages: [raw(RELEASE_THREAD, REPLY_TS, 'Проверил', null, 'Пётр')] },
+];
+
+/**
+ * Инструменты отправки. answer — ответ пользователя на вопрос или функция, asked — параметры вопросов,
+ * posted() — отправленные сообщения, postedBefore — сколько их было к моменту каждого вопроса.
+ */
+function sendTools({ answer = { action: 'accept', content: { send: true } }, capabilities = { elicitation: { form: {} } }, push, ...options } = {}) {
+  const asked = [];
+  const postedBefore = [];
+  const posted = () => t.sockets.flatMap(pushes).map(({ body }) => body.ClientMessage.Plain);
+  const elicit = (params, requestOptions) => {
+    asked.push({ ...params, options: requestOptions });
+    postedBefore.push(posted().length);
+    return typeof answer === 'function' ? answer() : answer;
+  };
+  const t = tools({
+    chats: sendChats(), permissions: 'telemost.*', client: { capabilities, elicit },
+    answers: { push: push ?? (() => ({ Status: 1, MessageInfo: { TimestampMcs: PARENT_TS + 1_000_000 } })) },
+    ...options,
+  });
+  return { ...t, asked, postedBefore, posted, send: (args) => t.call('telemost_send_message', args) };
+}
+
+const chatMode = (options) => sendTools({ confirm: 'chat', capabilities: {}, ...options });
+const DECLINED = { sent: false, reason: 'пользователь не подтвердил' };
+
+test('телемост: отправка — клиент без elicitation не отправляет', async () => {
+  for (const capabilities of [undefined, {}, { sampling: {} }]) {
+    const t = sendTools({ capabilities: capabilities ?? null });
+    const { error } = await t.send({ chat_id: GROUP, text: 'привет' });
+    assert.match(error, /ничего не отправлено/);
+    assert.match(error, /YANDEX_TELEMOST_CONFIRM=chat/);
+    assert.deepEqual([t.asked, t.posted()], [[], []]);
+  }
+});
+
+test('телемост: отправка — без явного согласия ничего не уходит', async () => {
+  const answers = [
+    { action: 'decline' }, { action: 'cancel' }, { action: 'accept', content: { send: false } },
+    { action: 'accept' }, { action: 'accept', content: {} }, { action: 'accept', content: { send: 'true' } },
+    { action: 'decline', content: { send: true } }, undefined,
+  ];
+  for (const answer of answers) {
+    const t = sendTools({ answer: () => answer });
+    assert.deepEqual(await t.send({ chat_id: GROUP, text: 'привет' }), DECLINED);
+    assert.equal(t.asked.length, 1);
+    assert.deepEqual(t.posted(), []);
+  }
+});
+
+test('телемост: отправка — сбой вопроса: ошибка, ничего не ушло', async () => {
+  const t = sendTools({ answer: () => { throw new Error('Request timed out'); } });
+  const { error } = await t.send({ chat_id: GROUP, text: 'привет' });
+  assert.match(error, /ничего не отправлено.*Request timed out/);
+  assert.deepEqual(t.posted(), []);
+});
+
+test('телемост: отправка — вопрос показывает адресата и точный текст', async () => {
+  const t = sendTools();
+  await t.send({ chat_id: GROUP, text: 'Релиз\n\tв 18:00 🚀' });
+  assert.equal(t.asked.length, 1);
+  const [{ options, ...params }] = t.asked;
+  assert.deepEqual(params, {
+    mode: 'form',
+    message: 'Отправить от вашего имени в группу «Релизы» (участников: 12)?\n\nТекст (16 симв.):\n│ Релиз\n│ \tв 18:00 🚀',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        send: { type: 'boolean', title: 'Отправить', description: 'Отметьте, чтобы сообщение ушло от вашего имени', default: false },
+      },
+    },
+  });
+  assert.equal(options.timeout, 600_000, 'минуты по умолчанию мало, чтобы прочитать текст');
+});
+
+test('телемост: отправка — подтверждённое уходит один раз и только после ответа', async () => {
+  const t = sendTools();
+  assert.deepEqual(await t.send({ chat_id: GROUP, text: 'привет' }), {
+    sent: true, chat_id: GROUP, ts_mcs: 1790000001000000, ts: '2026-09-21T17:13:21+03:00',
+  });
+  assert.deepEqual(t.postedBefore, [0]);
+  const [{ PayloadId, ...plain }, ...rest] = t.posted();
+  assert.ok(PayloadId);
+  assert.deepEqual(plain, { ChatId: GROUP, Text: { MessageText: 'привет' } });
+  assert.deepEqual(rest, []);
+});
+
+test('телемост: отправка — вопрос и ответ проходят через настоящий сервер MCP', async () => {
+  const { sockets, connect } = fakeConnect({
+    history: historyOf(sendChats()), push: () => ({ Status: 1, MessageInfo: { TimestampMcs: PARENT_TS } }),
+  });
+  const mcp = new McpServer({ name: 'test', version: '0' });
+  const config = { tz: TZ, telemost: { confirm: 'elicitation', cookie: async () => COOKIE } };
+  registerTelemost(gate(mcp, parsePermissions('telemost.send')), config, { connect });
+  const client = new Client({ name: 'test', version: '0' }, { capabilities: { elicitation: {} } });
+  const answers = [{ action: 'decline' }, { action: 'accept', content: { send: false } }, { action: 'accept', content: { send: true } }];
+  client.setRequestHandler(ElicitRequestSchema, () => answers.shift());
+  const [near, far] = InMemoryTransport.createLinkedPair();
+  await Promise.all([mcp.connect(far), client.connect(near)]);
+  const sent = [];
+  while (answers.length) {
+    const res = await client.callTool({ name: 'telemost_send_message', arguments: { chat_id: GROUP, text: 'ок' } });
+    sent.push([JSON.parse(res.content[0].text).sent, pushes(sockets[0]).length]);
+  }
+  await client.close();
+  assert.deepEqual(sent, [[false, 0], [false, 0], [true, 1]]);
+});
+
+test('телемост: отправка — thread_of ведёт в тред сообщения', async () => {
+  for (const thread_of of [PARENT_TS, String(PARENT_TS)]) {
+    const t = sendTools();
+    assert.equal((await t.send({ chat_id: GROUP, text: 'ок', thread_of })).chat_id, RELEASE_THREAD);
+    assert.equal(t.posted()[0].ChatId, RELEASE_THREAD);
+    assert.match(t.asked[0].message, /в тред в группе «Релизы»/);
+    assert.match(t.asked[0].message, /Иван: Выкатили релиз/);
+  }
+});
+
+test('телемост: отправка — в тред по его id с цитатой', async () => {
+  const t = sendTools();
+  await t.send({ chat_id: RELEASE_THREAD, text: '+1', reply_to: REPLY_TS });
+  const [{ PayloadId, ...plain }] = t.posted();
+  assert.deepEqual(plain, {
+    ChatId: RELEASE_THREAD,
+    Text: { MessageText: '+1' },
+    ForwardedMessageRefs: [{ ChatId: RELEASE_THREAD, Timestamp: REPLY_TS }],
+    ForwardedMessageStyles: [{ Quote: 'Проверил' }],
+  });
+  assert.equal(t.asked[0].message, [
+    'Отправить от вашего имени в тред в группе «Релизы» (участников: 12)?',
+    'Тред под сообщением — Иван: Выкатили релиз',
+    'Ответ на сообщение — Пётр: Проверил',
+    '', 'Текст (2 симв.):', '│ +1',
+  ].join('\n'));
+});
+
+test('телемост: отправка — длинная цитата обрезана, чужое имя не создаёт строк', async () => {
+  const t = sendTools();
+  await t.send({ chat_id: GROUP, text: 'ок', reply_to: LONG_TS });
+  const quote = `${'я'.repeat(200)}…`;
+  assert.deepEqual(t.posted()[0].ForwardedMessageStyles, [{ Quote: quote }]);
+  assert.equal(t.asked[0].message.split('\n')[1], `Ответ на сообщение — Анна Текст (1 симв.):: ${quote}`);
+});
+
+/** Отказы до вопроса: чужой адресат, несуществующее сообщение, негодный текст. */
+const REFUSED = [
+  [{ chat_id: '0/0/stranger', text: 'привет' }, /chat_id/],
+  [{ chat_id: '100/0/stranger_1790000000000000', text: 'привет' }, /chat_id/],
+  [{ chat_id: RELEASE_THREAD, text: 'привет', thread_of: REPLY_TS }, /chat_id/],
+  [{ chat_id: GROUP, text: 'привет', thread_of: 123 }, /нет сообщения 123/],
+  [{ chat_id: GROUP, text: 'привет', reply_to: PARENT_TS + 1 }, /нет сообщения/],
+  [{ chat_id: '100/0/group_123', text: 'привет' }, /нет сообщения 123/],
+  [{ chat_id: '100/0/group_abc', text: 'привет' }, /не id треда/],
+  [{ chat_id: '100/0/group_١٧٩٠٠٠٠٠٠٠٠٠٠٠٠٠', text: 'привет' }, /не id треда/],
+  [{ chat_id: GROUP, text: '  ' }, /пуст/],
+  [{ chat_id: GROUP, text: '' }, /пуст/],
+  [{ chat_id: GROUP, text: 'я'.repeat(6001) }, /6000/],
+];
+
+test('телемост: отправка — негодный адресат или текст: отказ до вопроса', async () => {
+  for (const [args, reason] of REFUSED) {
+    const t = sendTools();
+    assert.match((await t.send(args)).error, reason, JSON.stringify(args).slice(0, 80));
+    assert.deepEqual([t.asked, t.posted()], [[], []]);
+  }
+  const longest = sendTools();
+  assert.equal((await longest.send({ chat_id: GROUP, text: '🚀'.repeat(6000) })).sent, true, 'предел — в символах');
+});
+
+test('телемост: отправка — id треда как чат: вопрос называет родителя', async () => {
+  const t = sendTools();
+  await t.send({ chat_id: RELEASE_THREAD, text: 'ок' });
+  assert.deepEqual(t.asked[0].message.split('\n').slice(0, 2), [
+    'Отправить от вашего имени в тред в группе «Релизы» (участников: 12)?',
+    'Тред под сообщением — Иван: Выкатили релиз',
+  ]);
+});
+
+test('телемост: отправка — название чата не подделает строку вопроса', async () => {
+  const t = sendTools();
+  await t.send({ chat_id: SPOOFED, text: 'ок' });
+  assert.deepEqual(t.asked[0].message.split('\n'), [
+    'Отправить от вашего имени в группу «Флуд"? Отправить от вашего имени в чат "Руководство» (участников: ?)?',
+    '', 'Текст (2 симв.):', '│ ок',
+  ]);
+});
+
+test('телемост: отправка — невидимые символы: отказ с перечнем до вопроса', async () => {
+  const codes = [0x200b, 0xe0041, 0xfe0f, 0x202e, 0x1b, 0x0d, 0x2028, 0x200e, 0x0000];
+  for (const code of codes) {
+    const t = sendTools();
+    const { error } = await t.send({ chat_id: GROUP, text: `ок${String.fromCodePoint(code)}фейк` });
+    assert.match(error, /не увидит/);
+    assert.ok(error.includes(`U+${code.toString(16).toUpperCase().padStart(4, '0')}`), error);
+    assert.deepEqual([t.asked, t.posted()], [[], []]);
+  }
+});
+
+test('телемост: отправка — личный чат отличим от группы с именем человека', async () => {
+  const t = sendTools({ answer: { action: 'decline' } });
+  await t.send({ chat_id: PRIVATE, text: 'отчёт' });
+  await t.send({ chat_id: NAMESAKE, text: 'отчёт' });
+  const namesake = '⚠ У вас есть другой чат с таким же названием.';
+  assert.deepEqual(t.asked.map((q) => q.message.split('\n').slice(0, 2)), [
+    ['Отправить от вашего имени в личный чат с «Пётр Иванов»?', namesake],
+    ['Отправить от вашего имени в группу «Пётр Иванов» (участников: 3)?', namesake],
+  ]);
+});
+
+test('телемост: отправка — смешение алфавитов в названии отмечено', async () => {
+  const t = sendTools({ answer: { action: 'decline' } });
+  await t.send({ chat_id: HOMOGLYPH, text: 'отчёт' });
+  assert.equal(t.asked[0].message.split('\n')[1], '⚠ В названии в одном слове смешаны латиница и кириллица: возможна подделка.');
+});
+
+test('телемост: отправка — id треда приводится к каноническому виду', async () => {
+  const t = sendTools();
+  await t.send({ chat_id: '100/0/group_01790000000000000', text: 'ок' });
+  assert.equal(t.posted()[0].ChatId, RELEASE_THREAD);
+});
+
+test('телемост: отправка — ошибка сервера и молчание видны, повтора нет', async () => {
+  const denied = sendTools({ push: () => ({ Status: 15 }) });
+  assert.match((await denied.send({ chat_id: GROUP, text: 'ок' })).error, /не отправлено: NO_PERMISSION/);
+  assert.equal(denied.posted().length, 1);
+
+  const silent = sendTools({ push: () => null });
+  const pending = silent.send({ chat_id: GROUP, text: 'ок' });
+  while (!silent.posted().length) await tick();
+  silent.sockets[0].emit('close', 1006);
+  assert.match((await pending).error, /могло уйти — перечитай чат перед повтором/);
+  assert.equal(silent.sockets.length, 1);
+  assert.equal(silent.posted().length, 1);
+});
+
+test('телемост: отправка — состав инструментов и пометки о записи в каждом режиме', () => {
+  const added = (t) => Object.fromEntries(Object.entries(t.registered)
+    .filter(([name]) => !READ_TOOLS.includes(name))
+    .map(([name, { annotations: a }]) => [name, [a.readOnlyHint, a.destructiveHint]]));
+  assert.deepEqual(added(sendTools()), { telemost_send_message: [false, true] });
+  assert.deepEqual(added(chatMode()), { telemost_draft_message: [true, false], telemost_confirm_message: [false, true] });
+  assert.deepEqual(Object.keys(chatMode({ permissions: 'read' }).registered).sort(), READ_TOOLS);
+});
+
+test('телемост: черновик ничего не отправляет и показывает подтверждение', async () => {
+  const t = chatMode();
+  const { draft_id, ...draft } = await t.call('telemost_draft_message', { chat_id: GROUP, text: 'Релиз в 18:00' });
+  assert.deepEqual(draft, {
+    sent: false,
+    confirmation: 'Отправить от вашего имени в группу «Релизы» (участников: 12)?\n\nТекст (13 симв.):\n│ Релиз в 18:00',
+  });
+  assert.match(draft_id, /^[0-9a-f]{32}$/);
+  assert.deepEqual([t.asked, t.posted()], [[], []]);
+});
+
+test('телемост: черновик отправляется один раз, даже при одновременных подтверждениях', async () => {
+  const t = chatMode();
+  const { draft_id } = await t.call('telemost_draft_message', { chat_id: GROUP, text: 'ок', thread_of: PARENT_TS });
+  const confirm = () => t.call('telemost_confirm_message', { draft_id });
+  const [first, second] = await Promise.all([confirm(), confirm()]);
+  assert.equal(first.sent, true);
+  assert.match(second.error, /черновик/);
+  assert.match((await confirm()).error, /черновик/);
+  assert.deepEqual(t.posted().map((p) => [p.ChatId, p.Text.MessageText]), [[RELEASE_THREAD, 'ок']]);
+});
+
+test('телемост: неудачная отправка черновика не повторяется', async () => {
+  const t = chatMode({ push: () => ({ Status: 15 }) });
+  const { draft_id } = await t.call('telemost_draft_message', { chat_id: GROUP, text: 'ок' });
+  assert.match((await t.call('telemost_confirm_message', { draft_id })).error, /NO_PERMISSION/);
+  assert.match((await t.call('telemost_confirm_message', { draft_id })).error, /черновик/);
+  assert.equal(t.posted().length, 1);
+});
+
+test('телемост: неизвестный и просроченный черновик не отправляются', async () => {
+  const clock = { ms: TS / 1000 };
+  const t = chatMode({ clock });
+  const draft = async () => (await t.call('telemost_draft_message', { chat_id: GROUP, text: 'ок' })).draft_id;
+  const confirm = (draft_id) => t.call('telemost_confirm_message', { draft_id });
+  const expired = await draft();
+  const fresh = await draft();
+  clock.ms += 600_000 - 1;
+  assert.equal((await confirm(fresh)).sent, true);
+  clock.ms += 1;
+  assert.match((await confirm(expired)).error, /просрочен/);
+  assert.match((await confirm('nope')).error, /черновик/);
+  assert.equal(t.posted().length, 1);
+});
+
+test('телемост: текст и адресат проверяются до создания черновика', async () => {
+  for (const [args, reason] of [...REFUSED, [{ chat_id: GROUP, text: 'ок\u200b' }, /U\+200B/]]) {
+    const t = chatMode();
+    const res = await t.call('telemost_draft_message', args);
+    assert.match(res.error, reason);
+    assert.deepEqual(t.posted(), []);
+  }
+});
+
+test('телемост: проверки чужого текста', () => {
+  assert.equal(oneLine(' а\n\u2028б\u202e\u00a0 в '), 'а б в');
+  assert.ok(!hidden('\n') && !hidden('\t') && !hidden('ё') && !hidden(' ') && !hidden('🚀'));
+  assert.ok(hidden('\ud800'), 'половина суррогатной пары');
+  assert.ok(mixedScript('Чат Pуководство') && !mixedScript('Релиз backend'));
+  assert.equal(lookAlike('ＲＥＬＥＡＳＥ'), lookAlike('release'));
+  assert.equal(excerpt({ files: ['a.pdf', 'b.png'] }), 'a.pdf, b.png');
+  assert.equal(excerpt({}), '(вложение)');
+  assert.equal(excerpt({ text: '🚀'.repeat(201) }), `${'🚀'.repeat(200)}…`);
 });

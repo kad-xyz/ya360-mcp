@@ -45,6 +45,9 @@ export function threadId(chatId, tsMcs) {
   return `${chat}_${tsMcs}`;
 }
 
+/** Общая часть id всех тредов чата: id треда — `<общая часть>_<ts_mcs родителя>`. */
+export const threadPrefix = (thread) => thread.replace(/_[^_]*$/, '');
+
 function fileNames(plain) {
   const gallery = (plain.Gallery?.Items ?? []).map((item) => item.Image);
   return [plain.MiscFile, plain.Image, ...gallery].filter(Boolean).map((x) => x.FileInfo.Name);
