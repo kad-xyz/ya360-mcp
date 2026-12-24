@@ -64,7 +64,7 @@ export const PRESETS = {
     title: 'помощник: чтение, комментарии, черновики, раскладка почты — ничего не отправляет и не удаляет',
     groups: [...READ, 'tracker.comment', 'mail.draft', 'mail.organize'],
   },
-  full: { title: 'всё, включая отправку писем и удаление', groups: Object.keys(GROUPS) },
+  full: { title: 'всё, включая отправку писем, сообщений в чаты и удаление', groups: Object.keys(GROUPS) },
 };
 
 /**

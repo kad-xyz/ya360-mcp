@@ -133,7 +133,7 @@ The token is valid for one year: Yandex doesn't refresh it without a client secr
 |---|---|
 | `read` (default) | read only |
 | `assist` | read + Tracker comments, mail drafts and organizing mail — never sends or deletes anything |
-| `full` | everything, including sending email and deleting |
+| `full` | everything, including sending email and chat messages, and deleting |
 
 You can combine groups: `tracker.read`, `tracker.comment`, `tracker.edit`, `tracker.files`, `tracker.worklog`,
 `mail.read`, `mail.draft`, `mail.organize` (moving between folders), `mail.delete` (moving to Trash and Spam), `mail.send`,

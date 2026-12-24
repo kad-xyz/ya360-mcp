@@ -298,7 +298,7 @@ export function createTelemost({ cookie: readCookie, fetch: send = globalThis.fe
       // не JSON — ошибка ниже
     }
     if (answer?.status !== 'ok') throw new Error(`${method}: Телемост вернул ошибку: ${redact(text, cookie)} — ${COOKIE_HINT}`);
-    return answer.data;
+    return answer.data ?? {};
   }
 
   async function login() {

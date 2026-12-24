@@ -566,8 +566,28 @@ test('телемост: файл, открытый другим, отверга�
     writeFileSync(file, 'TELEMOST_COOKIE=Session_id=made-up|1.0\n');
     chmodSync(file, 0o644);
     const cfg = load({ YANDEX_TELEMOST_COOKIE_FILE: file });
-    await assert.rejects(cfg.telemost.cookie(), (err) => /chmod 600/.test(err.message) && !err.message.includes('made-up'));
+    await assert.rejects(cfg.telemost.cookie(), (err) =>
+      /chmod 600/.test(err.message) && /YANDEX_TELEMOST_COOKIE_FILE \(telemost\.cookieFile\)/.test(err.message) && !err.message.includes('made-up'));
+    assert.match(cfg.status().problems.join('\n'), /открыт другим пользователям — chmod 600/);
   }));
+
+test('телемост: негодный файл cookie виден в сводке без пути и значения, остальные сервисы работают', () => withHome((home, load) => {
+  const mail = { YANDEX_LOGIN: 'ivan@example.ru', YANDEX_MAIL_APP_PASSWORD: 'x' };
+  const problems = (path) => {
+    const cfg = load({ ...mail, YANDEX_TELEMOST_COOKIE_FILE: path });
+    assert.deepEqual(cfg.missing('mail'), []);
+    return cfg.status().problems;
+  };
+  const missing = ['файл cookie Телемоста не найден — проверь путь в YANDEX_TELEMOST_COOKIE_FILE (telemost.cookieFile)'];
+  assert.deepEqual(problems(join(home, 'нет.env')), missing);
+  assert.deepEqual(problems('Session_id=made-up|1.0'), missing, 'cookie вместо пути не показан');
+  assert.match(problems(home).join('\n'), /не читается \(EISDIR\)/);
+  const file = join(home, 'telemost.env');
+  writeFileSync(file, 'TELEMOST_COOKIE=Session_id=made-up|1.0\n', { mode: 0o600 });
+  assert.deepEqual(problems(file), []);
+  writeSettings(home, { telemost: { enabled: false, cookieFile: join(home, 'нет.env') } });
+  assert.deepEqual(load({}, { secrets: {} }).status().problems, [], 'выключенный сервис не напоминает о себе');
+}));
 
 test('телемост: негодный cookie — ошибка называет настройки, а не значение', () => withHome(async (home, load) => {
   await assert.rejects(load({ YANDEX_TELEMOST_COOKIE: 'yandexuid=made-up' }).telemost.cookie(), namesSettings);
@@ -834,6 +854,20 @@ test('телемост: люди по guid', async () => {
   ]);
 });
 
+test('телемост: ответ без ожидаемых полей — пустой список', async () => {
+  for (const data of [undefined, null, {}, { messages: {}, users: null }]) {
+    const t = tools({ api: { search: () => data, get_users_data: () => data } });
+    assert.deepEqual(await t.call('telemost_search_messages', { query: 'релиз' }), []);
+    assert.deepEqual(await t.call('telemost_get_users', { guids: ['a'] }), []);
+  }
+});
+
+test('телемост: загрузка истории — от 1 до 90 дней', () => {
+  const { days } = tools().registered.telemost_sync.inputSchema;
+  assert.deepEqual([undefined, 1, 90].map((d) => days.parse(d)), [7, 1, 90]);
+  for (const bad of [0, 0.5, 91]) assert.equal(days.safeParse(bad).success, false);
+});
+
 test('телемост: загрузка истории и поиск по ней', async () => {
   const day = 24 * HOUR;
   const since = TS - 7 * day;
@@ -1015,15 +1049,15 @@ test('телемост: отправка — вопрос и ответ прох
 });
 
 /** Вызов, отменённый клиентом при открытой форме; accept() — согласие, пришедшее уже после отмены. */
-async function cancelledCall(t) {
+async function cancelledCall(t, { first = false } = {}) {
   const forms = [];
-  let warmUp = true;
+  let warmUp = !first;
   const server = await realServer(t, (extra) => {
     if (warmUp) return { action: 'decline' };
     return new Promise((resolve) => forms.push({ extra, accept: () => resolve(YES) }));
   });
-  // клиент на SDK 1.30.1 пропускает отмену запроса с id 0, а это самый первый вопрос сервера
-  await server.send();
+  // клиент на SDK 1.30.1 пропускает отмену запроса с id 0, а это самый первый вопрос сервера (first)
+  if (warmUp) await server.send();
   warmUp = false;
   const call = new AbortController();
   const failed = assert.rejects(server.send({ signal: call.signal }));
@@ -1037,6 +1071,14 @@ async function cancelledCall(t) {
 test('телемост: отправка — отмена вызова отзывает форму, позднее согласие ничего не отправляет', async (t) => {
   const { forms, posted } = await cancelledCall(t);
   assert.equal(forms[0].extra.signal.aborted, true, 'форма отозвана у клиента');
+  forms[0].accept();
+  await sleep(20);
+  assert.equal(posted(), 0);
+});
+
+test('телемост: отправка — отмена самого первого вопроса соединения: позднее согласие ничего не отправляет', async (t) => {
+  const { forms, posted } = await cancelledCall(t, { first: true });
+  assert.equal(forms[0].extra.requestId, 0);
   forms[0].accept();
   await sleep(20);
   assert.equal(posted(), 0);

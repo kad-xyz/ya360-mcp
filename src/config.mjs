@@ -6,7 +6,7 @@
  * Значения секретов наружу не выдаются никогда: status() показывает только, есть ли они и откуда.
  */
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { accessSync, constants, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
@@ -41,24 +41,47 @@ export function loadEnvFile(path) {
   return out;
 }
 
+const COOKIE_FILE = 'YANDEX_TELEMOST_COOKIE_FILE (telemost.cookieFile)';
+const unreadable = (code) =>
+  code === 'ENOENT'
+    ? `файл cookie Телемоста не найден — проверь путь в ${COOKIE_FILE}`
+    : `файл cookie Телемоста не читается (${code}) — проверь ${COOKIE_FILE}`;
+
+/**
+ * Что не так с файлом cookie; null — его можно читать. Само содержимое не читается.
+ * Пути в тексте нет: в поле пути по ошибке могли вставить сам cookie.
+ */
+function cookieFileProblem(path) {
+  try {
+    const stat = statSync(path);
+    if (stat.isDirectory()) return unreadable('EISDIR');
+    if (process.platform !== 'win32' && stat.mode & 0o077) {
+      return `файл cookie Телемоста из ${COOKIE_FILE} открыт другим пользователям — chmod 600 <файл>`;
+    }
+    accessSync(path, constants.R_OK);
+    return null;
+  } catch (err) {
+    return unreadable(err.code ?? err.name);
+  }
+}
+
 /**
  * Cookie Телемоста из файла: строка YANDEX_TELEMOST_COOKIE=… или TELEMOST_COOKIE=…, в кавычках или без; нет её — ''.
  * Не loadEnvFile: в cookie бывают и кавычки, и « #», значение нужно целиком.
- * В ошибках нет ни пути, ни содержимого: в поле пути по ошибке могли вставить сам cookie.
  */
 export function readCookieFile(path) {
-  const values = {};
+  const problem = cookieFileProblem(path);
+  if (problem) throw new Error(problem);
+  let text;
   try {
-    if (process.platform !== 'win32' && statSync(path).mode & 0o077) {
-      throw new Error('файл из YANDEX_TELEMOST_COOKIE_FILE открыт другим пользователям — закрой его: chmod 600 <файл>');
-    }
-    for (const line of readFileSync(path, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)) {
-      const m = /^\s*(YANDEX_TELEMOST_COOKIE|TELEMOST_COOKIE)\s*=(.*)$/.exec(line);
-      if (m) values[m[1]] = unquote(m[2]);
-    }
+    text = readFileSync(path, 'utf8');
   } catch (err) {
-    if (!err.code) throw err;
-    throw new Error(`не читается файл из YANDEX_TELEMOST_COOKIE_FILE (${err.code})`);
+    throw new Error(unreadable(err.code ?? err.name));
+  }
+  const values = {};
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const m = /^\s*(YANDEX_TELEMOST_COOKIE|TELEMOST_COOKIE)\s*=(.*)$/.exec(line);
+    if (m) values[m[1]] = unquote(m[2]);
   }
   return values.YANDEX_TELEMOST_COOKIE || values.TELEMOST_COOKIE || '';
 }
@@ -281,7 +304,7 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
     if (!cookie.includes('Session_id=')) {
       throw new Error(
         'в cookie Телемоста нет Session_id — скопируй заголовок Cookie запроса к messenger.360.yandex.ru целиком ' +
-        'в YANDEX_TELEMOST_COOKIE или в файл из YANDEX_TELEMOST_COOKIE_FILE',
+        `в YANDEX_TELEMOST_COOKIE или в файл из ${COOKIE_FILE}`,
       );
     }
     return cookie;
@@ -350,7 +373,8 @@ export function loadConfig({ env = process.env, legacyPath = resolve(ROOT, '.env
       return { enabled: m.length === 0, missing: m, ...extra };
     };
     const daysLeft = config.oauthDaysLeft();
-    const reminders = [];
+    const cookieProblem = telemost.enabled && telemost.cookieFile ? cookieFileProblem(telemost.cookieFile) : null;
+    const reminders = cookieProblem ? [cookieProblem] : [];
     if (daysLeft !== null && daysLeft < 14) {
       reminders.push(
         daysLeft < 0
